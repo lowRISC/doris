@@ -1,0 +1,16 @@
+# Copyright lowRISC and contributors.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "doris-plugin"
+description = "What a doris tool plugin is written with: the types it hands back, and helpers to build them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+wit-bindgen.workspace = true

@@ -1,0 +1,38 @@
+# Copyright lowRISC and contributors.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  flake-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      # Formatting (treefmt), REUSE licensing, the docs build and the docs link check.
+      - name: nix flake check
+        run: nix flake check --print-build-logs
+
+  # The crate as crates.io would get it builds: from the prebuilt plugins,
+  # without their sources.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: cargo package
+        run: nix develop --command bash -c 'scripts/prebuild-plugins.sh && cargo package --locked --allow-dirty'

@@ -1,0 +1,726 @@
+// Copyright lowRISC and contributors.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+
+/// The interface between doris and a tool plugin.
+///
+/// A plugin is a WebAssembly component that knows one tool: how to invoke
+/// it, and how to read what it wrote. It exports `tool`, and one interface
+/// for each capability it provides: `linter`, `simulator`,
+/// `coverage-reporter`, `reference-model`, `sources` and
+/// `crossing-checker`. doris finds which by what the component exports.
+///
+/// A plugin never starts a process and never sees the machine. Planning a
+/// step is a function from a tool-neutral request to an invocation, which
+/// doris runs. What a plugin does itself when a step runs, such as reading
+/// a coverage database, it names with a callback: data it made when it
+/// planned the step, handed back to it when the step runs. Only then can
+/// it read and write files, through `host`, and only in the job's
+/// directory.
+///
+/// Every function is given the tool's options: its `tools.<name>` table of
+/// the flow config, as JSON, or `{}` if the config has none.
+package doris:plugin@0.1.0;
+
+/// What a plugin hands back to be run.
+interface types {
+    /// One command-line argument or environment value.
+    variant arg {
+        /// Text as it is.
+        lit(string),
+        /// The number of a port allocated when the step starts, by the
+        /// port's name.
+        port(string),
+        /// The number of threads the invocation is given when the step
+        /// starts, after this text: `--jobs=` gives `--jobs=8`.
+        threads(string),
+    }
+
+    record symlink {
+        target: string,
+        link: string,
+    }
+
+    record copy-tree {
+        %from: string,
+        to: string,
+    }
+
+    /// Something doris does just before starting the process.
+    variant stage {
+        mkdir(string),
+        symlink(symlink),
+        /// Copy a source tree, only the files git would track, so a build
+        /// that writes next to its sources leaves the repo alone.
+        copy-tree(copy-tree),
+    }
+
+    record prepend-dirs {
+        var: string,
+        dirs: list<string>,
+    }
+
+    record prepend-output {
+        var: string,
+        command: list<string>,
+    }
+
+    /// An environment variable worked out on the host when the process
+    /// starts. The request is part of the cache key; the answer is not.
+    variant host-env {
+        /// Put the directories that exist in front of a path-list variable.
+        prepend-dirs(prepend-dirs),
+        /// Put the absolute path a command prints in front of a path-list
+        /// variable.
+        prepend-output(prepend-output),
+    }
+
+    variant threads {
+        count(u32),
+        /// As many as a step can have: a parallel build.
+        all,
+    }
+
+    record version-check {
+        tool: string,
+        at-least: string,
+    }
+
+    /// A condition checked before any step of a run starts.
+    variant precheck {
+        /// A program on `PATH`.
+        program(string),
+        /// A tool at this version or a later one, as its probe reports it.
+        version(version-check),
+        /// An environment variable set to something.
+        env(string),
+        /// A file or directory that exists.
+        file(string),
+        /// A command that exits with code 0.
+        command(list<string>),
+    }
+
+    /// A program a command runs that is no capability's tool, such as a
+    /// compiler: its name, and the arguments that make it print its
+    /// version.
+    record program {
+        name: string,
+        version-args: list<string>,
+    }
+
+    /// A tool an invocation uses. The version each reports is part of the
+    /// step's cache key.
+    variant tool-use {
+        /// The plugin's own tool.
+        tool,
+        program(program),
+    }
+
+    record env-var {
+        name: string,
+        value: arg,
+    }
+
+    record %resource {
+        pool: string,
+        amount: u64,
+    }
+
+    /// One program and everything doris must do to start it. It is run
+    /// without a shell.
+    record invocation {
+        program: string,
+        args: list<arg>,
+        /// Variables set for the program, on top of the host environment.
+        env: list<env-var>,
+        /// The working directory. Default: the step's directory.
+        cwd: option<string>,
+        stage: list<stage>,
+        /// Programs the command runs itself, such as the compiler a
+        /// Makefile calls. Checked on `PATH` like `program`.
+        needs: list<string>,
+        host-env: list<host-env>,
+        tools: list<tool-use>,
+        /// What the program holds from a resource pool while it runs, such
+        /// as one licence.
+        resources: list<%resource>,
+        threads: threads,
+        prechecks: list<precheck>,
+    }
+
+    variant exit-codes {
+        only(list<s32>),
+        any,
+    }
+
+    variant outcome {
+        passed,
+        failed(string),
+        step-error(string),
+        setup-error(string),
+        skipped,
+    }
+
+    /// Something the plugin does itself when a step runs, said as data it
+    /// made when it planned the step, such as JSON. doris hands it back to
+    /// the plugin's `tool.run` or `tool.judge`, and keys the step by it.
+    type callback = string;
+
+    record named-path {
+        name: string,
+        path: string,
+    }
+
+    enum severity {
+        error,
+        warning,
+    }
+
+    /// The kind of file list a tool reads. It decides what a source manager
+    /// is asked to write, and how that is flattened.
+    enum filelist-format {
+        /// What the tool the core's target names reads, which must be one
+        /// flat filelist, as `vcs`'s is.
+        target,
+        verilator,
+        verible,
+        slang,
+        ascentlint,
+    }
+
+    /// One thing a linter reported, whichever linter it was.
+    record lint-message {
+        severity: severity,
+        /// The linter's name for the check. None for a message that
+        /// belongs to no rule, such as a syntax error.
+        rule: option<string>,
+        /// The source file, as the linter named it.
+        file: option<string>,
+        line: option<u32>,
+        column: option<u32>,
+        text: string,
+    }
+}
+
+/// What doris lets a plugin do. Files can only be read and written while a
+/// step runs, in `tool.run` and `tool.judge`: a relative path is relative to
+/// the step's directory, a file can only be written there, and only files in
+/// the job's directory can be read. Planning has no files.
+interface host {
+    read-file: func(path: string) -> result<list<u8>, string>;
+    /// The names of the entries of a directory, sorted.
+    list-dir: func(path: string) -> result<list<string>, string>;
+    /// Whether a path exists. An error for one outside the job's directory.
+    exists: func(path: string) -> result<bool, string>;
+    write-file: func(path: string, data: list<u8>) -> result<_, string>;
+    /// Make a directory and the ones it is in.
+    create-dir: func(path: string) -> result<_, string>;
+    /// A report page in doris's style: `body` is HTML.
+    page: func(title: string, body: string) -> string;
+}
+
+/// What every plugin provides.
+interface tool {
+    use types.{callback, outcome};
+
+    enum capability {
+        simulator,
+        reference-model,
+        coverage-reporter,
+        linter,
+        sources,
+        cdc-checker,
+        rdc-checker,
+    }
+
+    record info {
+        /// The name config binds the tool by, and results record.
+        name: string,
+        /// Resource pools the tool's commands hold, such as the site's
+        /// licences for it. Each gets a default size.
+        licence-pools: list<string>,
+    }
+
+    describe: func() -> info;
+
+    /// An error if `options` is not a table the tool takes.
+    check-options: func(options: string) -> result<_, string>;
+
+    /// How doris finds the tool's version, for cache keys and results.
+    variant version-from {
+        /// A command whose output is the version. doris runs it once.
+        command(list<string>),
+        /// The version itself, for a tool that is part of the plugin.
+        version(string),
+    }
+
+    probe: func(options: string) -> version-from;
+
+    /// Host variables that change what the tool writes as `capability`, and
+    /// so are part of the cache key.
+    key-env: func(options: string, capability: capability) -> list<string>;
+
+    /// Do what `call` says, in the step's directory `dir`.
+    run: func(options: string, call: callback, dir: string) -> result<_, string>;
+
+    record judging {
+        /// The exit code of the step's command.
+        code: s32,
+        dir: string,
+    }
+
+    /// Decide the outcome of a step whose command completed.
+    judge: func(options: string, call: callback, judging: judging) -> outcome;
+}
+
+interface linter {
+    use types.{invocation, exit-codes, outcome, lint-message, filelist-format};
+
+    record lint-request {
+        dir: string,
+        /// The flattened filelist.
+        filelist: string,
+        /// The flag file the flatten step writes for the `verible` and
+        /// `ascentlint` formats, relative to the lint step's directory.
+        flag-file: string,
+        /// The design's top module, if its design file names one.
+        top: option<string>,
+    }
+
+    record lint-plan {
+        invocation: invocation,
+        /// The exit codes of a linter that ran to the end.
+        complete-on: exit-codes,
+    }
+
+    /// The file list the linter reads.
+    backend: func(options: string) -> filelist-format;
+    lint: func(options: string, request: lint-request) -> result<lint-plan, string>;
+    /// The log files in the lint step's directory that `parse` reads.
+    logs: func(options: string) -> list<string>;
+    /// What the linter reported, from the content of its logs.
+    parse: func(options: string, log: string) -> list<lint-message>;
+    /// The outcome of a lint step that completed with exit code `code`.
+    /// `log` is the log to point at.
+    judge: func(options: string, messages: list<lint-message>, code: s32, log: string) -> outcome;
+}
+
+interface simulator {
+    use types.{invocation, env-var, callback, named-path};
+
+    record sim-features {
+        coverage: bool,
+        waves: bool,
+        dpi: bool,
+        uvm: bool,
+    }
+
+    record coverage {
+        functional: bool,
+        /// Scopes to collect coverage in. Empty means the tool default.
+        scopes: list<string>,
+    }
+
+    record parameter {
+        name: string,
+        value: string,
+    }
+
+    record build-request {
+        dir: string,
+        /// The directory of the prepare step, if the simulator has one.
+        prepare-dir: string,
+        filelist: string,
+        top: string,
+        defines: list<string>,
+        parameters: list<parameter>,
+        /// C and C++ sources of DPI code that the filelist does not name.
+        dpi: list<string>,
+        uvm: bool,
+        coverage: option<coverage>,
+        waves: bool,
+    }
+
+    /// A step the plugin runs itself before the build, in the request's
+    /// `prepare-dir`, for a simulator that builds from sources it writes.
+    /// It reads the filelist. Its output named `filelist`, if it has one,
+    /// is read by the build.
+    record prepare-step {
+        name: string,
+        call: callback,
+        outputs: list<named-path>,
+    }
+
+    record build-plan {
+        prepare: option<prepare-step>,
+        invocation: invocation,
+        /// What a later run needs from the build directory.
+        snapshot: string,
+        /// The simulator's own log of the build, if it writes one.
+        log: option<string>,
+    }
+
+    record run-request {
+        dir: string,
+        build-dir: string,
+        uvm-test: option<string>,
+        coverage: bool,
+        waves: bool,
+        env: list<env-var>,
+    }
+
+    record coverage-db {
+        /// The whole database, which the run writes.
+        dir: string,
+        /// This run's data in it, which a coverage reporter loads.
+        run: string,
+    }
+
+    record run-plan {
+        invocation: invocation,
+        /// The simulator's own log file, if it writes one.
+        log: option<string>,
+        coverage: option<coverage-db>,
+        waves: option<string>,
+    }
+
+    features: func(options: string) -> sim-features;
+    /// The format of the coverage databases its runs write, such as
+    /// `Cadence`. A coverage reporter reads one format.
+    coverage-format: func(options: string) -> string;
+    build: func(options: string, request: build-request) -> result<build-plan, string>;
+    run: func(options: string, request: run-request) -> result<run-plan, string>;
+}
+
+interface coverage-reporter {
+    use types.{invocation, callback, named-path};
+
+    record report-request {
+        dir: string,
+        /// The run's data, from the simulator's `coverage-db.run`.
+        database: string,
+    }
+
+    variant report-action {
+        exec(invocation),
+        /// The plugin reads the database itself, in `tool.run`.
+        call(callback),
+    }
+
+    record report-plan {
+        action: report-action,
+        /// The reports written. They are the step's outputs.
+        outputs: list<named-path>,
+        /// Decides the step's outcome, for a reporter whose exit code
+        /// doesn't, in `tool.judge`.
+        judge: option<callback>,
+    }
+
+    record coverage-scope {
+        name: string,
+        /// The average of the scope's covergroups, in percent.
+        average: f64,
+        covered: u32,
+        total: u32,
+    }
+
+    record report-file {
+        /// What a link to it says.
+        label: string,
+        /// Relative to the step's directory.
+        path: string,
+    }
+
+    /// The format of the databases it reads.
+    reads: func(options: string) -> string;
+    report: func(options: string, request: report-request) -> result<report-plan, string>;
+    /// The report in the step's directory that `parse` reads.
+    summary: func(options: string) -> string;
+    /// The reports worth a link from the job's page.
+    files: func(options: string) -> list<report-file>;
+    parse: func(options: string, summary: string) -> list<coverage-scope>;
+}
+
+interface reference-model {
+    use types.{invocation, arg};
+
+    record isa {
+        xlen: u32,
+        compressed: bool,
+        cheri: bool,
+    }
+
+    record build-request {
+        dir: string,
+        source: string,
+        isa: isa,
+    }
+
+    record build-plan {
+        invocation: invocation,
+        binary: string,
+    }
+
+    /// Serve RVFI-DII on a port.
+    record serve-request {
+        dir: string,
+        binary: string,
+        isa: isa,
+        misaligned: bool,
+        port: arg,
+    }
+
+    build: func(options: string, request: build-request) -> result<build-plan, string>;
+    serve: func(options: string, request: serve-request) -> result<invocation, string>;
+}
+
+/// A source manager, such as FuseSoC: what turns a design's core into a
+/// file list a tool reads. It takes two steps. `setup` runs the source
+/// manager, which writes its files in a work directory. `flatten` turns
+/// them into one file list, with paths relative to the flatten step's
+/// directory, so a later step can use it from its own.
+interface sources {
+    use types.{invocation, callback, named-path, filelist-format};
+
+    record setup-request {
+        /// The setup step's directory.
+        dir: string,
+        core: string,
+        /// The core's target, such as `default` or `lint`.
+        target: string,
+        format: filelist-format,
+        /// Cores to prefer where a virtual core has several providers,
+        /// such as `lowrisc:prim_generic:all`.
+        mappings: list<string>,
+        /// The project's cores roots.
+        roots: list<string>,
+    }
+
+    record setup-plan {
+        invocation: invocation,
+        /// What the setup writes, which `flatten` reads: the step's output.
+        work: string,
+        /// Files and directories whose content the step depends on, such
+        /// as the cores roots. They are part of its cache key.
+        inputs: list<named-path>,
+    }
+
+    record flatten-request {
+        /// The flatten step's directory.
+        dir: string,
+        /// The setup's `work`.
+        work: string,
+        format: filelist-format,
+        /// Replaces the top module of the core's target, for a tool that
+        /// would otherwise take both as tops.
+        top: option<string>,
+    }
+
+    record flatten-plan {
+        /// What `tool.run` does in the flatten step's directory.
+        call: callback,
+        /// What it writes: `filelist`, and `flags` for the `verible`
+        /// format.
+        outputs: list<named-path>,
+    }
+
+    setup: func(options: string, request: setup-request) -> result<setup-plan, string>;
+    flatten: func(options: string, request: flatten-request) -> result<flatten-plan, string>;
+}
+
+/// A checker of clock or reset domain crossings, such as Meridian CDC: it
+/// reads the design and its constraints, checks every crossing against its
+/// rules, and writes a report of what it found. A plugin checks one kind,
+/// which decides the capability doris gives it: a CDC checker or an RDC
+/// checker.
+interface crossing-checker {
+    use types.{invocation, exit-codes, outcome, callback, named-path};
+
+    enum crossing-kind {
+        cdc,
+        rdc,
+    }
+
+    /// How serious a finding is. A review is one a person must look at.
+    enum crossing-level {
+        info,
+        review,
+        warning,
+        error,
+    }
+
+    /// A violation in the report, or an error or warning in the log.
+    record crossing-message {
+        /// What it is about, such as `cdc`, `sdc` or `setup`, or `flow` for
+        /// the run itself.
+        category: string,
+        level: crossing-level,
+        /// The rule, for a violation.
+        rule: option<string>,
+        text: string,
+    }
+
+    /// A rule of the report's summary, with its counts.
+    record crossing-rule {
+        name: string,
+        category: string,
+        level: crossing-level,
+        total: u64,
+        /// Those no waiver matched.
+        new: u64,
+        waived: u64,
+    }
+
+    record crossing-report {
+        /// Whether the checker wrote its report. If not, `rules` is empty
+        /// and `messages` is what its log says.
+        reported: bool,
+        rules: list<crossing-rule>,
+        messages: list<crossing-message>,
+    }
+
+    record tcl-variable {
+        name: string,
+        value: string,
+    }
+
+    record crossing-parameter {
+        name: string,
+        value: string,
+    }
+
+    /// What one check is asked for. Paths are relative to the check step's
+    /// directory, `dir`, as the paths in the filelist are.
+    record crossing-request {
+        /// The check step's directory, its command's working directory.
+        dir: string,
+        /// The directory of the step that writes the run script.
+        script-dir: string,
+        filelist: string,
+        top: string,
+        defines: list<string>,
+        parameters: list<crossing-parameter>,
+        /// Variables the run script sets first, which the files it reads
+        /// may use.
+        variables: list<tcl-variable>,
+        /// Timing constraints: SDC files, which say what the clocks are.
+        constraints: list<string>,
+        /// Environment files the checker reads, after the constraints.
+        env-files: list<string>,
+        /// Lines of an environment file of the run's own, read before them.
+        env-lines: list<string>,
+        /// Scripts sourced once the design's intent is analysed.
+        config-scripts: list<string>,
+        /// Scripts that waive findings, sourced after the check.
+        waivers: list<string>,
+        /// Modules elaborated as black boxes.
+        black-boxes: list<string>,
+        /// Modules that synchronise a signal into a clock domain.
+        synchronizers: list<string>,
+        /// Modules that synchronise a reset.
+        reset-synchronizers: list<string>,
+        /// RDC: the reset scenarios to check, in place of those the
+        /// checker works out.
+        reset-scenarios: option<string>,
+        /// RDC: write waves of each violation.
+        waves: bool,
+        /// The project's own run script, in place of the plugin's.
+        script: option<string>,
+    }
+
+    /// A step the plugin runs itself before the check, in the request's
+    /// `script-dir`: it writes the run script, `file` in that directory.
+    record script-step {
+        call: callback,
+        file: string,
+    }
+
+    record crossing-plan {
+        /// None when the request names the project's own script.
+        script: option<script-step>,
+        invocation: invocation,
+        /// The exit codes of a checker that ran to the end.
+        complete-on: exit-codes,
+        /// The report `parse` reads the findings from, relative to the step's
+        /// directory: what no waiver matched.
+        report: string,
+        /// The report `parse` reads each rule's counts from, waived ones too,
+        /// if it is not `report`.
+        summary: option<string>,
+        /// The logs `parse` reads the first of that has something in it,
+        /// relative to the step's directory.
+        logs: list<string>,
+        /// What a person wants of the step, relative to its directory.
+        outputs: list<named-path>,
+        /// Directories to make, relative to the step's directory, before
+        /// the command starts, so an output that is one is there even if
+        /// the checker stops early.
+        mkdirs: list<string>,
+    }
+
+    kind: func() -> crossing-kind;
+    check: func(options: string, request: crossing-request) -> result<crossing-plan, string>;
+    /// What the checker found, from its report and its summary, if it wrote
+    /// them, and its log.
+    parse: func(options: string, report: option<string>, summary: option<string>, log: string) -> result<crossing-report, string>;
+    /// The outcome of a check that completed with exit code `code`. It
+    /// fails on a finding of a level in `fail-on`. `log` is the log to
+    /// point at.
+    judge: func(options: string, report: crossing-report, code: s32, log: string, fail-on: list<crossing-level>) -> outcome;
+}
+
+/// The worlds a plugin is built for: `tool` and one capability. A plugin
+/// with two includes two, as Verilator's does.
+world linter-plugin {
+    import host;
+    export tool;
+    export linter;
+}
+
+world simulator-plugin {
+    import host;
+    export tool;
+    export simulator;
+}
+
+world coverage-reporter-plugin {
+    import host;
+    export tool;
+    export coverage-reporter;
+}
+
+world reference-model-plugin {
+    import host;
+    export tool;
+    export reference-model;
+}
+
+world sources-plugin {
+    import host;
+    export tool;
+    export sources;
+}
+
+world crossing-checker-plugin {
+    import host;
+    export tool;
+    export crossing-checker;
+}
+
+/// What doris loads: a plugin exports `tool` and any of the capabilities.
+world doris {
+    import host;
+    export tool;
+    export linter;
+    export simulator;
+    export coverage-reporter;
+    export reference-model;
+    export sources;
+    export crossing-checker;
+}
+
+/// What the SDK binds: the types and what the host provides.
+world sdk {
+    import types;
+    import host;
+}

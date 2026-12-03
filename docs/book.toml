@@ -1,0 +1,32 @@
+# Copyright lowRISC and contributors.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+
+[book]
+title = "doris"
+description = "Infrastructure Runner"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[preprocessor]
+
+[preprocessor.mermaid]
+command = "mdbook-mermaid"
+
+[output]
+
+[output.html]
+additional-js = ["mermaid.min.js", "mermaid-init.js", "diagram-zoom.js"]
+# The public site is served from https://lowrisc.github.io/doris/, under the
+# repository's name. mdbook uses it for the 404 page's links.
+site-url = "/doris/"
+
+# The sidebar shows the top level only. A chapter with pages below it opens
+# when one of them is read, or from the arrow beside it.
+[output.html.fold]
+enable = true
+level = 0

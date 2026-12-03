@@ -1,0 +1,72 @@
+<!--
+Copyright lowRISC and contributors.
+Licensed under the Apache License, Version 2.0, see LICENSE for details.
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="doris-title doris-desc">
+  <title id="doris-title">Doris</title>
+  <desc id="doris-desc">Doris, a fluffy black and white tuxedo cat with yellow-green eyes, the doris project mascot.</desc>
+  <defs>
+    <clipPath id="doris-disc">
+      <circle cx="128" cy="128" r="120"/>
+    </clipPath>
+    <radialGradient id="doris-iris" cx="50%" cy="45%" r="60%">
+      <stop offset="0" stop-color="#f1ee6e"/>
+      <stop offset="0.6" stop-color="#d3dc52"/>
+      <stop offset="1" stop-color="#9db83c"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Background disc, so her black fur shows on dark themes -->
+  <circle cx="128" cy="128" r="120" fill="#d3eaf8"/>
+
+  <g clip-path="url(#doris-disc)">
+    <!-- Fluffy shoulders -->
+    <path fill="#1a191f" d="M30 256 C30 222 40 200 58 186 L50 180 L68 178 C78 172 90 170 100 170 L156 170 C166 170 178 172 188 178 L206 180 L198 186 C216 200 226 222 226 256 Z"/>
+
+    <!-- Ears -->
+    <path fill="#23212a" d="M58 110 C46 82 38 52 40 26 C64 32 88 46 102 64 Z"/>
+    <path fill="#23212a" d="M198 110 C210 82 218 52 216 26 C192 32 168 46 154 64 Z"/>
+    <path fill="#4a3d48" d="M62 88 C55 70 51 54 51 41 C65 47 79 57 89 68 Z"/>
+    <path fill="#4a3d48" d="M194 88 C201 70 205 54 205 41 C191 47 177 57 167 68 Z"/>
+
+    <!-- Head, with long-haired cheek ruff -->
+    <path fill="#23212a" d="M128 50 C150 50 172 60 186 78 C198 92 202 108 202 120 L217 130 L204 137 L213 153 L197 155 L201 171 L182 167 C168 181 148 187 128 187 C108 187 88 181 74 167 L55 171 L59 155 L43 153 L52 137 L39 130 L54 120 C54 108 58 92 70 78 C84 60 106 50 128 50 Z"/>
+
+    <!-- White muzzle and bib -->
+    <path fill="#fbf9f5" d="M128 153 C120 146 100 146 92 158 C86 168 92 178 102 182 L88 197 L102 199 L91 216 L106 215 L98 234 L112 231 L108 256 L148 256 L144 231 L158 234 L150 215 L165 216 L154 199 L168 197 L154 182 C164 178 170 168 164 158 C156 146 136 146 128 153 Z"/>
+
+    <!-- Eyes -->
+    <g transform="translate(97 118) rotate(5)">
+      <path fill="url(#doris-iris)" stroke="#0e0d12" stroke-width="2.5" d="M-20 -1 C-13 -15 13 -15 20 -1 C17 12 8 16 0 16 C-8 16 -17 12 -20 -1 Z"/>
+      <ellipse cx="0" cy="2" rx="5.5" ry="11.5" fill="#0e0d12"/>
+      <circle cx="-6" cy="-3" r="3.2" fill="#ffffff"/>
+    </g>
+    <g transform="translate(159 118) rotate(-5)">
+      <path fill="url(#doris-iris)" stroke="#0e0d12" stroke-width="2.5" d="M-20 -1 C-13 -15 13 -15 20 -1 C17 12 8 16 0 16 C-8 16 -17 12 -20 -1 Z"/>
+      <ellipse cx="0" cy="2" rx="5.5" ry="11.5" fill="#0e0d12"/>
+      <circle cx="-6" cy="-3" r="3.2" fill="#ffffff"/>
+    </g>
+
+    <!-- Nose, mouth and her chin spot -->
+    <path fill="#0e0d12" d="M117 146 C121 141 135 141 139 146 C139 153 132 159 128 160 C124 159 117 153 117 146 Z"/>
+    <ellipse cx="124.5" cy="146.5" rx="3.5" ry="1.8" fill="#3d3944"/>
+    <path fill="none" stroke="#23212a" stroke-width="2.5" stroke-linecap="round" d="M128 159 L128 166 M128 166 C125 172 117 173 112 169 M128 166 C131 172 139 173 144 169"/>
+    <ellipse cx="128" cy="181" rx="10" ry="5.5" fill="#23212a"/>
+
+    <!-- Whiskers and brows -->
+    <g fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round">
+      <path d="M100 161 C80 156 56 158 28 168"/>
+      <path d="M100 166 C80 167 58 176 34 194"/>
+      <path d="M102 171 C86 178 70 192 58 212"/>
+      <path d="M156 161 C176 156 200 158 228 168"/>
+      <path d="M156 166 C176 167 198 176 222 194"/>
+      <path d="M154 171 C170 178 186 192 198 212"/>
+      <path d="M88 97 C83 89 77 82 69 77"/>
+      <path d="M96 95 C93 86 89 79 83 72"/>
+      <path d="M168 97 C173 89 179 82 187 77"/>
+      <path d="M160 95 C163 86 167 79 173 72"/>
+    </g>
+  </g>
+</svg>

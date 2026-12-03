@@ -1,0 +1,39 @@
+# Copyright lowRISC and contributors.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+
+# Licensing for files that cannot carry a header, checked by `reuse lint`
+# (run in `nix flake check`). Every other file carries the lowRISC header.
+version = 1
+
+# Generated lock files, which have no room for a comment.
+[[annotations]]
+path = ["Cargo.lock", "flake.lock"]
+SPDX-FileCopyrightText = "lowRISC and contributors."
+SPDX-License-Identifier = "Apache-2.0"
+
+# Vendored: plotly.js, as Plotly distributes it. THIRD_PARTY_NOTICES.md lists
+# the notices of what it bundles.
+[[annotations]]
+path = "assets/plotly.min.js"
+SPDX-FileCopyrightText = "2012-2026 Plotly, Inc."
+SPDX-License-Identifier = "MIT AND BSD-3-Clause"
+
+# Vendored: mermaid, installed by `mdbook-mermaid install`. THIRD_PARTY_NOTICES.md
+# lists the notices of what it bundles.
+[[annotations]]
+path = "docs/mermaid.min.js"
+SPDX-FileCopyrightText = "2014-2022 Knut Sveidqvist"
+SPDX-License-Identifier = "MIT AND ISC AND BSD-3-Clause AND OFL-1.1 AND Apache-2.0 AND (Apache-2.0 OR MPL-2.0)"
+
+# Vendored: mdbook-mermaid's loader, installed by `mdbook-mermaid install`.
+[[annotations]]
+path = "docs/mermaid-init.js"
+SPDX-FileCopyrightText = "mdbook-mermaid contributors"
+SPDX-License-Identifier = "MPL-2.0"
+
+# The compilation of upstream notices; individual texts identify their owners.
+[[annotations]]
+path = "docs/src/mermaid-notices.txt"
+SPDX-FileCopyrightText = "lowRISC and contributors."
+SPDX-License-Identifier = "Apache-2.0"

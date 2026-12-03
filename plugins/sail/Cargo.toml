@@ -1,0 +1,16 @@
+# Copyright lowRISC and contributors.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "plugin-sail"
+description = "The Sail RISC-V model as a doris reference model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+doris-plugin.workspace = true
+serde.workspace = true
+wit-bindgen.workspace = true

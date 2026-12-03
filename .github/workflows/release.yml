@@ -1,0 +1,47 @@
+# Copyright lowRISC and contributors.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+
+# Publishes doris to crates.io when a version tag (v0.1.0, ...) is pushed.
+# It authenticates with crates.io trusted publishing, so no token is stored:
+# the crate's settings on crates.io must trust this repository, this
+# workflow and the `crates-io` environment.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # crates.io trusts only this repository, not forks.
+    if: github.repository == 'lowRISC/doris'
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Check the tag is the crate's version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME is not the crate's version, v$version"
+            exit 1
+          fi
+
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+
+      # prebuilt/ is not tracked by git, hence --allow-dirty.
+      - name: Publish
+        run: nix develop --command bash -c 'scripts/prebuild-plugins.sh && cargo publish --locked --allow-dirty'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

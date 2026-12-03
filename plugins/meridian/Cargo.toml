@@ -1,0 +1,17 @@
+# Copyright lowRISC and contributors.
+# Licensed under the Apache License, Version 2.0, see LICENSE for details.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "plugin-meridian"
+description = "Real Intent Meridian CDC and RDC as doris crossing checkers: the code the two plugins share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+doris-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+wit-bindgen.workspace = true
