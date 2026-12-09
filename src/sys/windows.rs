@@ -595,6 +595,81 @@ fn make_symlink(target: &Path, link: &Path, dir: bool) -> io::Result<()> {
     })
 }
 
+/// Whether a run can serve a control socket. Not on Windows: the setting
+/// `control.socket` is refused, and a [`LocalListener`] or
+/// [`LocalStream`] can't be made.
+pub const LOCAL_SOCKETS: bool = false;
+
+fn no_local_sockets() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!("{} has no control socket", super::OS),
+    )
+}
+
+/// A control socket's listener. There is none on Windows: one can't be
+/// bound.
+pub struct LocalListener(());
+
+impl LocalListener {
+    pub fn bind(_path: &Path) -> io::Result<LocalListener> {
+        Err(no_local_sockets())
+    }
+
+    pub fn accept(&self) -> io::Result<(LocalStream, ())> {
+        Err(no_local_sockets())
+    }
+}
+
+/// A connection to a control socket. There is none on Windows: one can't
+/// be made.
+pub struct LocalStream(());
+
+impl LocalStream {
+    pub fn connect(_path: &Path) -> io::Result<LocalStream> {
+        Err(no_local_sockets())
+    }
+
+    pub fn try_clone(&self) -> io::Result<LocalStream> {
+        Err(no_local_sockets())
+    }
+
+    pub fn set_read_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        Err(no_local_sockets())
+    }
+
+    pub fn set_write_timeout(&self, _: Option<Duration>) -> io::Result<()> {
+        Err(no_local_sockets())
+    }
+}
+
+impl io::Read for LocalStream {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(no_local_sockets())
+    }
+}
+
+impl io::Write for LocalStream {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(no_local_sockets())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Err(no_local_sockets())
+    }
+}
+
+/// Whether `meta` is a socket's. Windows has no control socket to find.
+pub fn is_socket(_meta: &Metadata) -> bool {
+    false
+}
+
+/// Which file `meta` is, to tell a file from another made at its path
+/// since: when it was made, which is as near as Windows' stable API comes.
+pub fn file_id(meta: &Metadata) -> u64 {
+    std::os::windows::fs::MetadataExt::creation_time(meta)
+}
+
 /// A path's bytes, as UTF-8 with `/` between its parts, so that a tree
 /// hashes and is named as on Linux and macOS.
 pub fn path_bytes(path: &Path) -> Vec<u8> {

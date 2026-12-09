@@ -28,7 +28,9 @@ Launchers only see steps. No launcher knows a tool, and one scheduler serves the
 
 Resource pools are counted within one run. Two runs at once, in one checkout or in two, or on two hosts, each start up to their own pool sizes, so together they can ask the licence server for more than the site has. A step whose tool then gets no licence gives back what it holds and is started again later (see [Waiting for licences](../running/index.md#waiting-for-licences)), so nothing fails, but each run only finds out by trying.
 
-What is needed is a pool that several processes and hosts count against together: a pool server, a lock directory on a shared filesystem with one file per licence, or the licence server's own count. Until then, give each run a share with `--set pools.NAME=N`.
+**Built:** each run's share can be set from outside while it runs. A run with [`control.socket`](../running/control.md) shows how much of each pool it holds, waits for and could still use, and takes new pool sizes and a new step limit at once, so a coordinator can move licences from one run to another as their needs change. Without one, give each run a share with `--set pools.NAME=N`.
+
+What is still needed is a pool that several processes and hosts count against together with no coordinator: a pool server, a lock directory on a shared filesystem with one file per licence, or the licence server's own count.
 
 ## Remote execution
 

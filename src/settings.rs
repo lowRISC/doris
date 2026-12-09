@@ -245,6 +245,15 @@ impl Licences {
     }
 }
 
+/// The ceilings the system and user files' `limits` put on `jobs.max`
+/// and each pool's size, which a change while a run runs is held to as
+/// well.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ceilings {
+    pub jobs_max: Option<usize>,
+    pub pools: BTreeMap<String, u64>,
+}
+
 /// Every setting, as the layers leave it.
 #[derive(Debug)]
 pub struct Settings {
@@ -275,6 +284,10 @@ pub struct Settings {
     pub measurements: Measurements,
     /// How steps wait for licences.
     pub licences: Licences,
+    /// Where `doris run` serves its control socket, if it does.
+    pub control_socket: Option<PathBuf>,
+    /// What `limits` caps `jobs.max` and the pools at.
+    pub ceilings: Ceilings,
     /// Each key a layer set: its value as written, and where from.
     pub origins: BTreeMap<String, (String, Origin)>,
     /// Values a limit lowered.
@@ -296,6 +309,8 @@ impl Default for Settings {
             measure: Measure::Auto,
             measurements: Measurements::default(),
             licences: Licences::default(),
+            control_socket: None,
+            ceilings: Ceilings::default(),
             origins: BTreeMap::new(),
             warnings: Vec::new(),
         }
@@ -374,6 +389,14 @@ impl Settings {
                 .insert(a.key.clone(), (a.value.clone(), a.origin.clone()));
         }
         settings.cap(&limits);
+        settings.ceilings = Ceilings {
+            jobs_max: limits.jobs_max.as_ref().map(|(max, _)| *max),
+            pools: limits
+                .pools
+                .iter()
+                .map(|(p, (max, _))| (p.clone(), *max))
+                .collect(),
+        };
         Ok(settings)
     }
 
@@ -423,6 +446,12 @@ impl Settings {
                 self.cgroup = Some(dir);
             }
             "resources.measure" => self.measure = Measure::parse(value)?,
+            "control.socket" => {
+                if !crate::sys::LOCAL_SOCKETS {
+                    bail!("{key}: {} has no control socket", crate::sys::OS);
+                }
+                self.control_socket = Some(a.base.join(value))
+            }
             "resources.min_samples" => {
                 self.measurements.rules.min_samples = positive(key, value)? as usize
             }
@@ -489,7 +518,7 @@ impl Settings {
                 }
             }
             _ => bail!(
-                "there is no setting `{key}`: the settings are jobs.max, pools.NAME, resources.enforce, resources.cgroup, resources.pin, resources.measure, resources.min_samples, resources.min_change, measurements.dir, measurements.max_age, licences.wait, licences.retry, licences.retry_max, licences.timeout, dirs.keep_failed, dirs.work_max_age, tools.NAME.path, plugins.path and gc.*"
+                "there is no setting `{key}`: the settings are jobs.max, pools.NAME, resources.enforce, resources.cgroup, resources.pin, resources.measure, resources.min_samples, resources.min_change, measurements.dir, measurements.max_age, licences.wait, licences.retry, licences.retry_max, licences.timeout, dirs.keep_failed, dirs.work_max_age, tools.NAME.path, plugins.path, control.socket and gc.*"
             ),
         }
         Ok(())
@@ -552,7 +581,7 @@ impl Settings {
     pub fn table(&self) -> Vec<(String, String, String)> {
         let g = gc::Settings::default();
         debug_assert_eq!(g.keep_age, Some(Duration::from_secs(30 * 24 * 3600)));
-        let defaults: [(&str, String); 21] = [
+        let defaults: [(&str, String); 22] = [
             ("jobs.max", "one per CPU thread".to_owned()),
             ("resources.enforce", Enforce::Off.label().to_owned()),
             ("resources.cgroup", "doris's own".to_owned()),
@@ -581,6 +610,7 @@ impl Settings {
             ("gc.drop_missing_repo", g.drop_missing_repo.to_string()),
             ("gc.max_size", "none".to_owned()),
             ("gc.auto", "off".to_owned()),
+            ("control.socket", "none".to_owned()),
         ];
         let mut rows: BTreeMap<String, (String, String)> = defaults
             .into_iter()

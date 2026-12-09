@@ -37,6 +37,19 @@ impl Phase {
         Phase::Skipped,
     ];
 
+    /// Its name in the control socket's JSON.
+    pub fn key(self) -> &'static str {
+        match self {
+            Phase::Queued => "queued",
+            Phase::Waiting => "waiting",
+            Phase::Running => "running",
+            Phase::Passed => "passed",
+            Phase::Failed => "failed",
+            Phase::Error => "error",
+            Phase::Skipped => "skipped",
+        }
+    }
+
     fn head(self) -> &'static str {
         match self {
             Phase::Queued => "QUEUE",
