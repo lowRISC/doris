@@ -990,7 +990,8 @@ fn report_finished(
 
 /// Shows the run's status as it changes: on a terminal a table that is
 /// redrawn in place, and otherwise a line for each step name when the last
-/// step of that name ends.
+/// step of that name ends. A running step that says how far it has got has
+/// that beside its job in the table, or printed as a line when it changes.
 struct Shown<'a> {
     ui: &'a Ui,
     drawn: Option<Instant>,
@@ -998,12 +999,53 @@ struct Shown<'a> {
     said: HashSet<String>,
     /// Whether the interrupt has been seen.
     interrupted: bool,
+    /// What each running step with a [`Step::progress`] last said, by node,
+    /// and when it was asked, from the start of the run.
+    progress: HashMap<usize, (Duration, Option<String>)>,
 }
 
 impl Shown<'_> {
     /// How long a table stays up before it is drawn again, so a burst of
     /// steps ending costs one redraw.
     const EVERY: Duration = Duration::from_millis(100);
+
+    /// How often a running step is asked how far it has got. Its first
+    /// answer is asked for this long after it starts, by when its
+    /// directory has been emptied of what an earlier run left.
+    const ASK_EVERY: Duration = Duration::from_secs(1);
+
+    /// What node `i`, which is running, says it has done so far, asked
+    /// again if it has not been asked for a while.
+    fn progress(
+        &mut self,
+        i: usize,
+        node: &Node,
+        label: &str,
+        track: &Track,
+        elapsed: Duration,
+    ) -> Option<&str> {
+        let ask = node.step.progress.as_ref()?;
+        // Only a step that is being run, not one being looked up in the
+        // cache, has written anything of this run.
+        if !track.holds || elapsed.saturating_sub(track.started) < Self::ASK_EVERY {
+            return None;
+        }
+        let ui = self.ui;
+        let (asked, said) = self.progress.entry(i).or_insert((Duration::ZERO, None));
+        if elapsed.saturating_sub(*asked) >= Self::ASK_EVERY {
+            *asked = elapsed;
+            let now = ask(&node.step.dir);
+            if !ui.live() && now.is_some() && now != *said {
+                ui.progress(&format!(
+                    "[       ] {label}: {}: {}",
+                    node.step.name,
+                    now.as_deref().unwrap_or_default()
+                ));
+            }
+            *said = now;
+        }
+        said.as_deref()
+    }
 
     fn update(
         &mut self,
@@ -1039,7 +1081,18 @@ impl Shown<'_> {
                     Outcome::Skipped => Phase::Skipped,
                 },
             };
-            board.add(&node.step.name, phase, jobs[node.job].label);
+            let label = jobs[node.job].label;
+            let job = match phase {
+                Phase::Running => match self.progress(i, node, label, &track[i], elapsed) {
+                    Some(said) => format!("{label} ({said})"),
+                    None => label.to_owned(),
+                },
+                _ => {
+                    self.progress.remove(&i);
+                    label.to_owned()
+                }
+            };
+            board.add(&node.step.name, phase, &job);
         }
         if ui.live() {
             ui.status(board.render(elapsed, ui.width(), ui));
@@ -1138,6 +1191,7 @@ pub fn run(
         drawn: None,
         said: HashSet::new(),
         interrupted: false,
+        progress: HashMap::new(),
     };
     thread::scope(|scope| {
         let mut running = 0;
@@ -1351,10 +1405,10 @@ pub fn run(
             let (i, found, took, looked) = loop {
                 match rx.recv_timeout(Duration::from_secs(1)) {
                     Ok(ended) => break ended,
-                    Err(mpsc::RecvTimeoutError::Timeout) if ui.live() => {
+                    // And running steps say how far they have got.
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
                         shown.update(jobs, &nodes, &state, &track, t0.elapsed(), true);
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => panic!("step thread vanished"),
                 }
             };
@@ -2801,6 +2855,7 @@ mod run_tests {
     use super::*;
     use crate::cache;
     use crate::step::{Artefact, DISK, ExitCodes, MEMORY, STDOUT, THREADS, Threads, judge_by};
+    use std::sync::{Arc, Mutex};
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("doris-exec-{name}-{}", std::process::id()));
@@ -2842,6 +2897,30 @@ mod run_tests {
         }];
         let ran = run(&Ui::new(root), &jobs, limits, Some(cache), &mut |_, _| {});
         ran.jobs.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn a_running_step_is_asked_how_far_it_has_got() {
+        let root = tmp("progress");
+        let dir = root.join("work/slow");
+        // What an earlier run left, which this run must not report.
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("stdout.log"), "stale\n").unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        let step = Step::exec("slow", dir, sh("echo one; sleep 1.5; echo two; sleep 1.5"))
+            .progress(Arc::new(move |dir: &Path| {
+                let text = fs::read_to_string(dir.join("stdout.log")).ok()?;
+                let last = text.lines().last()?.to_owned();
+                log.lock().unwrap().push(last.clone());
+                Some(last)
+            }));
+        let reports = run_all(&root, &[step]);
+        assert_eq!(reports[0].outcome, Outcome::Passed);
+        let seen = seen.lock().unwrap();
+        assert!(!seen.is_empty(), "never asked");
+        assert!(seen.iter().all(|s| s == "one" || s == "two"), "{seen:?}");
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

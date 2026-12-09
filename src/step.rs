@@ -547,6 +547,13 @@ pub fn judge_by(f: fn(i32, &Path) -> Outcome) -> Judge {
 /// in-process, in the step's directory.
 pub type ParseFn = Arc<dyn Fn(&Path) -> Result<serde_json::Value> + Send + Sync>;
 
+/// What a running step has done so far, in a few words, read from its
+/// directory: the tests a tool has got through, as its log says. `None` if
+/// there is nothing to say yet. It is called about once a second while the
+/// step runs, so it must be quick, and it must cope with a file that is
+/// half written.
+pub type ProgressFn = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+
 /// A step's parse function, and the output it writes the results to.
 #[derive(Clone)]
 pub struct Parse {
@@ -719,6 +726,10 @@ pub struct Step {
     /// What reads the step's results from what it wrote, once it completed:
     /// its judge is given them, and the flow reads them from the output.
     pub parse: Option<Parse>,
+    /// What the step has done so far, read from what it has written while
+    /// it runs, to show beside it in the run's status. Only shown, so not
+    /// keyed.
+    pub progress: Option<ProgressFn>,
     /// Run even if a step it depends on failed, as a report of failures
     /// does. It is still skipped after a step that did not complete.
     pub run_after_fail: bool,
@@ -754,6 +765,7 @@ impl Step {
             fail_on_exit: None,
             judge: None,
             parse: None,
+            progress: None,
             run_after_fail: false,
             volatile: false,
             holds: BTreeMap::new(),
@@ -823,6 +835,13 @@ impl Step {
             output: name.to_owned(),
             parse,
         });
+        self
+    }
+
+    /// Show what `progress` reads from the step's directory beside the step
+    /// while it runs. See [`ProgressFn`].
+    pub fn progress(mut self, progress: ProgressFn) -> Self {
+        self.progress = Some(progress);
         self
     }
 

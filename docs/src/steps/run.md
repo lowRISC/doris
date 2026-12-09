@@ -127,6 +127,10 @@ engine/bin/QCVEngine -a <reference port> -b <dut port> -r <arch> -v 1 \
 
 `tests.count` is per test group. With 19 groups enabled, `count: 100` runs 1900 tests. Where the count and the seed come from, and how the two modes differ, is on the [flow's page](../flows/testrig.md#generate-and-replay).
 
+## Progress
+
+While the step runs, doris reads `run/stdout.log` about once a second and shows how far QCVEngine has got: the groups that have a verdict, counted by verdict, such as `groups: 9 passed, 1 failed, 7 skipped`. In replay mode it counts traces. QCVEngine prints a group's heading only with its verdict, and does not say how many groups there are before it starts, so neither the group it is on nor a percentage can be shown. On a terminal this is beside the job in the [status table](../running/index.md#how-a-step-runs). Otherwise it is printed as a line each time it changes. It is read with the same rules as the test table in the result file, so the two agree.
+
 ## What `passed` means
 
 The step's outcome is decided in this order:

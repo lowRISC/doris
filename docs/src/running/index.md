@@ -132,7 +132,7 @@ Before the first step of a run starts, the [prechecks](#checking-the-environment
 
 **A step two jobs share runs once.** When two jobs have a step with the same [cache key](cache.md), such as the reference model in a design's Xcelium and Verilator TestRIG jobs, one job runs it. The other waits, and takes it from the cache.
 
-**Progress.** `doris run` prints a line when each step starts and ends, with the local time of day, and a line for each thing a running step does: a service starting and listening, the command starting and ending, a service being stopped, the result being cached. A `[ wait  ]` line says that a step is ready but held back, by a resource pool or by another job running the same step. A step's own output is not printed. It goes to the log files in its directory, which the progress line names. Those files are there while the step runs, and afterwards only if the step [keeps them](#working-directories).
+**Progress.** `doris run` prints a line when each step starts and ends, with the local time of day, and a line for each thing a running step does: a service starting and listening, the command starting and ending, a service being stopped, the result being cached. A `[ wait  ]` line says that a step is ready but held back, by a resource pool or by another job running the same step. A step's own output is not printed. It goes to the log files in its directory, which the progress line names. A step that can tell how far it has got from what it has written so far says so: TestRIG's `run` step counts the test groups QCVEngine has finished (see [Progress](../steps/run.md#progress)). On a terminal that is in the status table. Otherwise it is a line each time it changes, read about once a second, such as `[       ] testrig/my_core@xcelium: run: groups: 9 passed, 7 skipped`. Those files are there while the step runs, and afterwards only if the step [keeps them](#working-directories).
 
 **Status.** On a terminal, `doris run` keeps a table below the progress lines and redraws it as steps move on. It has a row for each step name, counting the steps of that name over every job by where they are, and a row for all of them when there is more than one name:
 
@@ -144,15 +144,15 @@ lint      █████████░░░░░░░░░░░  46%    2
 all       █████████▒▒░░░░░░░░░  47%    56    15    14    75     2     0     0   162
 ```
 
-| Column  | Steps that                                                                                                |
-| ------- | --------------------------------------------------------------------------------------------------------- |
-| `QUEUE` | Depend on steps that have not ended                                                                       |
-| `WAIT`  | Are ready, and held back by `-j`, a [resource pool](#resource-pools) or another job running the same step |
-| `RUN`   | Are being looked up in the cache or run. Their jobs are listed at the end of the row                      |
-| `PASS`  | Passed, run or taken from the cache                                                                       |
-| `FAIL`  | Failed                                                                                                    |
-| `ERR`   | Ended in a step error or a setup error                                                                    |
-| `SKIP`  | Were skipped                                                                                              |
+| Column  | Steps that                                                                                                                                |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `QUEUE` | Depend on steps that have not ended                                                                                                       |
+| `WAIT`  | Are ready, and held back by `-j`, a [resource pool](#resource-pools) or another job running the same step                                 |
+| `RUN`   | Are being looked up in the cache or run. Their jobs are listed at the end of the row, each with how far its step has got if the step says |
+| `PASS`  | Passed, run or taken from the cache                                                                                                       |
+| `FAIL`  | Failed                                                                                                                                    |
+| `ERR`   | Ended in a step error or a setup error                                                                                                    |
+| `SKIP`  | Were skipped                                                                                                                              |
 
 The bar is the share of steps that have ended, and the percentage beside it the same. When the output is not a terminal there is no table: a `[status ]` line gives a step name's counts when the last step of that name ends, such as `lint: 54 steps: 47 passed, 7 failed`.
 
