@@ -237,7 +237,7 @@ The flow replaces the manual steps of mocha's TestRIG README. Each becomes a ste
 Some things work differently:
 
 - **`testrig.py` is not used.** doris starts the model, the simulator and QCVEngine itself. It waits for each port to be listening where `testrig.py` sleeps for five seconds, and the `xrun` command line comes from doris, not from a patch to the vendored script.
-- **QCVEngine's output is not printed.** It goes to `run/stdout.log`. While the step runs, the status shows how many test groups have finished, by verdict (see [Progress](../steps/run.md#progress)).
+- **QCVEngine's output is not printed.** It goes to `run/stdout.log`. While the step runs, the status shows how many test groups have finished, by verdict, and what share of the run's groups that is (see [Progress](../steps/run.md#progress)).
 - **Nothing is built in the source trees.** The Sail Makefile and `cabal` build next to their sources, so each is given a copy of the tree in its step's directory.
 - **The run does not write into the build.** `xrun -R` runs in a directory of its own that links to the snapshot.
 - **The library path fixes are in doris.** The build's `LD_LIBRARY_PATH` and the run's `LD_PRELOAD` of the system `libstdc++` are set by doris when each step starts.

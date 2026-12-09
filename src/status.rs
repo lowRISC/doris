@@ -83,6 +83,9 @@ pub struct Tally {
     counts: [usize; 7],
     /// The jobs whose step of this name is running.
     running: Vec<String>,
+    /// How much of their work the running steps have done, summed: each
+    /// that says counts as that share of a step that has ended.
+    partly: f64,
 }
 
 impl Tally {
@@ -93,6 +96,15 @@ impl Tally {
     pub fn ended(&self) -> usize {
         let ended = Phase::ALL.iter().filter(|p| p.ended());
         ended.map(|p| self.counts[*p as usize]).sum()
+    }
+
+    /// The share of its steps' work done: those that ended, and what the
+    /// running ones say they have done. 1 for no steps.
+    fn done(&self) -> f64 {
+        match self.total() {
+            0 => 1.0,
+            total => (self.ended() as f64 + self.partly) / total as f64,
+        }
     }
 
     /// `16 steps: 14 passed, 2 failed`.
@@ -115,8 +127,9 @@ pub struct Board {
 }
 
 impl Board {
-    /// Count the step called `name` of `job`.
-    pub fn add(&mut self, name: &str, phase: Phase, job: &str) {
+    /// Count the step called `name` of `job`. A running step may say what
+    /// share of its work it has `done`, from 0 to 1.
+    pub fn add(&mut self, name: &str, phase: Phase, job: &str, done: Option<f64>) {
         let row = match self.rows.iter().position(|r| r.name == name) {
             Some(i) => &mut self.rows[i],
             None => {
@@ -130,6 +143,9 @@ impl Board {
         row.counts[phase as usize] += 1;
         if phase == Phase::Running {
             row.running.push(job.to_owned());
+            // Short of all of it: a step that has done all its work still
+            // has to end, and a full bar means every step has.
+            row.partly += done.unwrap_or(0.0).clamp(0.0, 0.99);
         }
     }
 
@@ -144,6 +160,7 @@ impl Board {
             for (sum, n) in all.counts.iter_mut().zip(row.counts) {
                 *sum += n;
             }
+            all.partly += row.partly;
         }
         let mut rows: Vec<&Tally> = self.rows.iter().collect();
         if rows.len() > 1 {
@@ -171,7 +188,8 @@ impl Board {
             let total = row.total();
             let mut spans: Vec<Span> = vec![(format!("{:<name_width$}  ", row.name), None)];
             spans.extend(bar(row));
-            let percent = (row.ended() * 100).checked_div(total).unwrap_or(100);
+            // Rounded down, so 100% is only when every step has ended.
+            let percent = (row.done() * 100.0) as usize;
             spans.push((format!(" {percent:>3}%"), None));
             for phase in Phase::ALL {
                 let n = row.counts[phase as usize];
@@ -195,10 +213,12 @@ type Span = (String, Option<Style>);
 const BAR: usize = 20;
 
 /// A bar of a name's steps: those that passed, failed, were skipped and are
-/// running, each in its colour, and then those still to go.
+/// running, each in its colour, and then those still to go. Of the running
+/// ones, the share of their work they say is done is solid.
 fn bar(row: &Tally) -> Vec<Span> {
-    let total = row.total().max(1);
-    let count = |p: Phase| row.counts[p as usize];
+    let total = row.total().max(1) as f64;
+    let count = |p: Phase| row.counts[p as usize] as f64;
+    let running = Phase::Running.style();
     let parts = [
         (count(Phase::Passed), '█', Phase::Passed.style()),
         (
@@ -207,7 +227,8 @@ fn bar(row: &Tally) -> Vec<Span> {
             Phase::Failed.style(),
         ),
         (count(Phase::Skipped), '█', Phase::Skipped.style()),
-        (count(Phase::Running), '▒', Phase::Running.style()),
+        (row.partly, '█', running),
+        (count(Phase::Running) - row.partly, '▒', running),
         (
             count(Phase::Queued) + count(Phase::Waiting),
             '░',
@@ -215,11 +236,13 @@ fn bar(row: &Tally) -> Vec<Span> {
         ),
     ];
     let mut spans = Vec::new();
-    let (mut steps, mut cells) = (0, 0);
+    let (mut steps, mut cells) = (0.0, 0);
     for (n, cell, style) in parts {
         steps += n;
         // Rounded down, so the bar is full only when every step has ended.
-        let upto = steps * BAR / total;
+        // The small margin keeps a sum like 0.1 + 0.2 from falling short.
+        let upto = ((steps * BAR as f64 / total) + 1e-9).floor() as usize;
+        let upto = upto.min(BAR);
         if upto > cells {
             let text = std::iter::repeat_n(cell, upto - cells).collect();
             spans.push((text, Some(style)));
@@ -270,7 +293,7 @@ mod tests {
             ("lint", Phase::Waiting, "c"),
             ("lint", Phase::Skipped, "d"),
         ] {
-            board.add(name, phase, job);
+            board.add(name, phase, job, None);
         }
         let ui = Ui::new(Path::new("/repo"));
         let lines = board.render(Duration::from_secs(3725), 200, &ui);
@@ -289,5 +312,46 @@ mod tests {
         let narrow = board.render(Duration::ZERO, 40, &ui);
         assert!(narrow.iter().all(|l| l.chars().count() <= 40));
         assert_eq!(narrow[2], "lint      ██████████▒▒▒▒▒░░░░░  50%    …");
+    }
+
+    #[test]
+    fn a_running_step_fills_its_bar_as_it_says() {
+        let mut board = Board::default();
+        board.add("build", Phase::Passed, "a", None);
+        board.add(
+            "run",
+            Phase::Running,
+            "a (groups: 21 of 42 (50%))",
+            Some(0.5),
+        );
+        board.add("run", Phase::Running, "b", None);
+        let ui = Ui::new(Path::new("/repo"));
+        let lines = board.render(Duration::ZERO, 200, &ui);
+        // Half of one of two steps: a quarter solid, the rest running.
+        assert!(
+            lines[2].starts_with("run    █████▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒  25%"),
+            "{}",
+            lines[2]
+        );
+        assert!(
+            lines[2].ends_with("a (groups: 21 of 42 (50%)), b"),
+            "{}",
+            lines[2]
+        );
+        // Over every step: one ended, and half of another.
+        assert!(
+            lines[3].starts_with("all    ██████████▒▒▒▒▒▒▒▒▒▒  50%"),
+            "{}",
+            lines[3]
+        );
+        // A running step is never shown as done, whatever it says.
+        let mut over = Board::default();
+        over.add("run", Phase::Running, "a", Some(3.0));
+        let lines = over.render(Duration::ZERO, 200, &ui);
+        assert!(
+            lines[1].starts_with("run   ███████████████████▒  99%"),
+            "{}",
+            lines[1]
+        );
     }
 }
