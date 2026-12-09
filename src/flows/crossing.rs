@@ -719,6 +719,9 @@ mod tests {
         put(&root, "chip/cdc/waivers.tcl", "\n");
         put(&root, "chip/rdc/scenarios.tcl", "\n");
         put(&root, "chip/rdc/run-rdc.tcl", "\n");
+        // As discovery sees it: the temp directory may be behind a symlink
+        // (macOS) or a short name (Windows).
+        let root = crate::sys::canonicalize(&root).unwrap();
         let (repo, diag) = Repo::discover(&root, None).unwrap();
         let errors: Vec<String> = diag.errors.iter().map(|e| format!("{e:#}")).collect();
         assert!(errors.is_empty(), "{errors:#?}");

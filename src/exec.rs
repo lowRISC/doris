@@ -4273,8 +4273,8 @@ mod run_tests {
             Step::exec(name, d.clone(), sh(script)).output("out", d.join("out"))
         };
         // `a` and `b` depend on nothing in the unit, so they run at once.
-        let a = child("a", &dir, "sleep 0.6; echo a > out");
-        let b = child("b", &dir, "sleep 0.6; echo b > out");
+        let a = child("a", &dir, "sleep 1; echo a > out");
+        let b = child("b", &dir, "sleep 1; echo b > out");
         let inner_dir = dir.join("inner");
         let x = child("x", &inner_dir, "echo x > out");
         let x_out = x.artefact("out");
@@ -4302,7 +4302,9 @@ mod run_tests {
         let t = Instant::now();
         let reports = run_all(&root, &[unit]);
         assert!(
-            t.elapsed() < Duration::from_millis(1100),
+            // One after the other, `a` and `b` alone would take 2s; side
+            // by side they leave room for a slow machine to start shells.
+            t.elapsed() < Duration::from_millis(1800),
             "{:?}",
             t.elapsed()
         );

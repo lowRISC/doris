@@ -694,7 +694,9 @@ mod tests {
         let d = std::env::temp_dir().join(format!("doris-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
-        d
+        // As discovery sees it: the temp directory may be behind a symlink
+        // (macOS) or a short name (Windows).
+        crate::sys::canonicalize(&d).unwrap()
     }
 
     /// Write `text` to `root/rel`, creating directories.
