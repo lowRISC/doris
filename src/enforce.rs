@@ -179,14 +179,25 @@ fn parent(dir: Option<&Path>) -> Result<&'static Path> {
         .map_err(|e| anyhow!("{e}"))
 }
 
+/// Whether `dir` is the root of the whole cgroup hierarchy, the one cgroup
+/// that may have processes of its own and hand controllers to its children.
+///
+/// Not whether it is where cgroup v2 is mounted: in a container with a
+/// cgroup namespace of its own, `/sys/fs/cgroup` is the container's
+/// cgroup, which the rule holds for. Every cgroup but the real root has a
+/// `cgroup.type`.
+fn is_real_root(dir: &Path) -> bool {
+    !dir.join("cgroup.type").exists()
+}
+
 /// Make `dir` ready to have a cgroup per step. A cgroup that hands its
 /// controllers to its children can't have processes of its own, unless it
-/// is the root, so those in it, doris among them, are moved to a child
+/// is the real root, so those in it, doris among them, are moved to a child
 /// named `doris_leaf` first.
 fn prepare(dir: Option<&Path>) -> Result<PathBuf> {
     let dir = check_cgroup(dir)?;
     let enable = CONTROLLERS.map(|c| format!("+{c}")).join(" ");
-    let root = dir == Path::new(CGROUP_FS);
+    let root = is_real_root(&dir);
     // A process started meanwhile makes enabling them fail: try again.
     let mut tries = 0;
     loop {
@@ -210,11 +221,19 @@ fn prepare(dir: Option<&Path>) -> Result<PathBuf> {
             Ok(()) => return Ok(dir),
             Err(e) if e.raw_os_error() == Some(libc::EBUSY) && tries < 10 => tries += 1,
             Err(e) => {
+                let busy = e.raw_os_error() == Some(libc::EBUSY);
                 return Err(e).with_context(|| {
                     format!(
-                        "enabling the {} controllers for the children of {}",
+                        "enabling the {} controllers for the children of {}{}",
                         CONTROLLERS.join(" and "),
-                        dir.display()
+                        dir.display(),
+                        if busy {
+                            ": it still has processes doris could not move, such as ones \
+                             outside its PID namespace; set `resources.cgroup` to an empty \
+                             cgroup"
+                        } else {
+                            ""
+                        }
                     )
                 });
             }
@@ -1185,6 +1204,18 @@ mod tests {
         assert_eq!(cpu_list(&[5]), "5");
         assert_eq!(cpu_list(&[]), "");
         assert!(!allowed_cpus().is_empty());
+    }
+
+    #[test]
+    fn only_a_cgroup_without_a_type_is_the_real_root() {
+        let dir = std::env::temp_dir().join(format!("doris-root-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert!(is_real_root(&dir));
+        // A cgroup namespace's root, as a container's /sys/fs/cgroup is.
+        fs::write(dir.join("cgroup.type"), "domain\n").unwrap();
+        assert!(!is_real_root(&dir));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
