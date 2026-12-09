@@ -275,6 +275,23 @@ pub fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
     symlink(&std::fs::read_link(from)?, to)
 }
 
+/// Whether a run can serve a control socket: a Unix socket.
+pub const LOCAL_SOCKETS: bool = true;
+
+pub use std::os::unix::net::{UnixListener as LocalListener, UnixStream as LocalStream};
+
+/// Whether `meta` is a socket's.
+pub fn is_socket(meta: &Metadata) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    meta.file_type().is_socket()
+}
+
+/// Which file `meta` is, to tell a file from another made at its path
+/// since.
+pub fn file_id(meta: &Metadata) -> u64 {
+    meta.ino()
+}
+
 /// A path's bytes. On Unix the separator is already `/`.
 pub fn path_bytes(path: &Path) -> Vec<u8> {
     path.as_os_str().as_bytes().to_vec()
