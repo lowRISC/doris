@@ -222,7 +222,7 @@ mod tests {
                 if p.is_dir() {
                     list(&p, base, left);
                 } else {
-                    left.push(p.strip_prefix(base).unwrap().display().to_string());
+                    left.push(crate::sys::slashed(p.strip_prefix(base).unwrap()));
                 }
             }
         }
@@ -256,7 +256,7 @@ mod tests {
             .iter()
             .map(|k| {
                 let rel = k.dir.strip_prefix(&root).unwrap();
-                (rel.display().to_string(), k.kind)
+                (crate::sys::slashed(rel), k.kind)
             })
             .collect();
         assert_eq!(

@@ -484,6 +484,7 @@ dependencies = [
  "sha2",
  "toml",
  "wasmtime",
+ "windows-sys",
  "wit-component 0.263.0",
 ]
 

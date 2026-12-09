@@ -537,7 +537,7 @@ pub struct Judging<'a> {
 pub type Judge = Arc<dyn Fn(&Judging) -> Outcome + Send + Sync>;
 
 /// A judge made from a function of the exit code and the step's directory.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn judge_by(f: fn(i32, &Path) -> Outcome) -> Judge {
     Arc::new(move |j: &Judging| f(j.code, j.dir))
 }
