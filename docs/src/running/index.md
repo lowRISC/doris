@@ -256,7 +256,7 @@ enforce = "systemd"
 
 A cgroup that hands its controllers to cgroups below it can't have processes of its own. So on the first step, doris moves every process in that cgroup, itself among them, to a new cgroup below it, `doris_leaf`, and makes each step's cgroup beside it. Give doris a cgroup of its own, not one that other programs are in.
 
-`doris check` and `doris run` check what the setting needs: for `systemd`, that `systemd-run`, `systemctl` and `busctl` are on `PATH` and that `systemctl --user` answers; for `cgroup`, that the cgroup has the controllers and is writable.
+`doris check` and `doris run` check what the setting needs: for `systemd`, that `systemd-run`, `systemctl` and `busctl` are on `PATH` and that `systemd-run --user --scope` can start a scope; for `cgroup`, that the cgroup has the controllers and is writable.
 
 ### Pinning steps to CPUs
 
@@ -316,7 +316,7 @@ The setting `resources.measure` says how steps get the cgroup when nothing is en
 
 | Value     | Steps are measured                                                                     |
 | --------- | -------------------------------------------------------------------------------------- |
-| `auto`    | With systemd if `systemd-run` is there and the user manager answers, and not otherwise |
+| `auto`    | With systemd if `systemd-run` can start a scope in the user manager, and not otherwise |
 | `systemd` | With a systemd slice, as `resources.enforce = systemd` makes                           |
 | `cgroup`  | With a cgroup doris makes, as `resources.enforce = cgroup` does, in `resources.cgroup` |
 | `off`     | Not: only each process's own account                                                   |

@@ -101,13 +101,13 @@ A judge is preferred to patterns, because it works on parsed results and not on 
 
 A **precheck** is a condition a step needs of the machine. The prechecks of every selected step of every job are run before any step starts, so a run that can't succeed fails in seconds, not after its upstream steps.
 
-| Precheck                     | Holds when                                                                        | Declared by                                           |
-| ---------------------------- | --------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| `Program(name)`              | The program is on `PATH`, or in the directory settings give the invocation's tool | Nothing: every program a step runs by name is checked |
-| `Version { tool, at_least }` | The tool's [probe](tools.md#tools) reports that version or a later one            | No flow yet                                           |
-| `Env(name)`                  | The environment variable is set, and not empty                                    | A Verilator `build` with `dut.uvm`: `UVM_HOME`        |
-| `File(path)`                 | The file or directory exists                                                      | TestRIG's `run` in replay mode: the trace directory   |
-| `Command(argv)`              | The command exits with code 0                                                     | [Enforcement](#how-steps-are-run): `systemctl --user` |
+| Precheck                     | Holds when                                                                        | Declared by                                                     |
+| ---------------------------- | --------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `Program(name)`              | The program is on `PATH`, or in the directory settings give the invocation's tool | Nothing: every program a step runs by name is checked           |
+| `Version { tool, at_least }` | The tool's [probe](tools.md#tools) reports that version or a later one            | No flow yet                                                     |
+| `Env(name)`                  | The environment variable is set, and not empty                                    | A Verilator `build` with `dut.uvm`: `UVM_HOME`                  |
+| `File(path)`                 | The file or directory exists                                                      | TestRIG's `run` in replay mode: the trace directory             |
+| `Command(argv)`              | The command exits with code 0                                                     | [Enforcement](#how-steps-are-run): `systemd-run --user --scope` |
 
 - **A program is checked without being declared.** Every program an invocation runs by name, and every program it lists in `needs`, is a `Program` precheck. A program given as a path is usually built by an earlier step, so it is only checked when it is started.
 - **A precheck is declared where the need is known**: on a step, on its command's invocation, or on a service's invocation. A plugin declares what its tool's commands need, and a flow what its step needs. The children of a cache unit are checked like any step.
