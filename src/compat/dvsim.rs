@@ -67,7 +67,7 @@ pub(super) fn project(start: &Path) -> Result<Made> {
     let sources: Vec<String> = batches
         .iter()
         .flat_map(Files::all)
-        .map(|f| f.strip_prefix(&root).unwrap_or(f).display().to_string())
+        .map(|f| crate::sys::slashed(f.strip_prefix(&root).unwrap_or(f)))
         .collect();
     let linters: Vec<&str> = LINTERS
         .iter()
@@ -95,8 +95,7 @@ pub(super) fn project(start: &Path) -> Result<Made> {
 
 /// dvsim's project root: the git checkout `start` is in.
 fn proj_root(start: &Path) -> Result<PathBuf> {
-    let start = start
-        .canonicalize()
+    let start = crate::sys::canonicalize(start)
         .with_context(|| format!("resolving {}", start.display()))?;
     start
         .ancestors()
@@ -459,7 +458,7 @@ fn job(
 /// The variables dvsim gives every config for one tool.
 fn context(root: &Path, tool: &str) -> Map<String, Value> {
     let mut ctx = Map::new();
-    ctx.insert("proj_root".into(), json!(root.display().to_string()));
+    ctx.insert("proj_root".into(), json!(crate::sys::slashed(root)));
     ctx.insert("tool".into(), json!(tool));
     ctx
 }
@@ -749,8 +748,8 @@ mod tests {
     fn a_batch_becomes_a_top_and_its_own_designs() {
         let root = checkout("batch");
         let made = project(&root.join("hw")).unwrap();
-        assert_eq!(made.root, root.canonicalize().unwrap());
-        let names: Vec<_> = made.files.keys().map(|p| p.display().to_string()).collect();
+        assert_eq!(made.root, crate::sys::canonicalize(&root).unwrap());
+        let names: Vec<_> = made.files.keys().map(|p| crate::sys::slashed(p)).collect();
         assert_eq!(
             names,
             [
@@ -895,7 +894,7 @@ mod tests {
         let errors: Vec<String> = diag.errors.iter().map(|e| format!("{e:#}")).collect();
         assert!(errors.is_empty(), "{errors:#?}");
         let repo = repo.unwrap();
-        assert_eq!(repo.root, root.canonicalize().unwrap());
+        assert_eq!(repo.root, crate::sys::canonicalize(&root).unwrap());
         assert_eq!(repo.cores_root, [repo.root.join("hw")]);
         let names: Vec<_> = repo.designs.iter().map(|d| d.qualified()).collect();
         assert_eq!(

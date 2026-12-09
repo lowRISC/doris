@@ -230,7 +230,7 @@ A commercial tool's pool defaults to one licence per CPU thread, and to 16 on a 
 
 ### Enforcing what a step holds
 
-With the setting `resources.enforce`, what a step holds is a limit, not only a reservation. Each step that starts a process gets a cgroup of its own for as long as it runs:
+With the setting `resources.enforce`, what a step holds is a limit, not only a reservation. This is Linux only: on macOS and Windows, `resources.enforce` and `resources.measure` can only be `off`, and a step is measured as its processes report it. Each step that starts a process gets a cgroup of its own for as long as it runs:
 
 - **Its memory limit is the memory it holds**, with no swap. A step that holds no memory has no memory limit.
 - **Its CPU quota is its threads**: one CPU's worth of time for each thread it holds. A step that uses more threads is slowed down, not stopped.
@@ -260,7 +260,7 @@ A cgroup that hands its controllers to cgroups below it can't have processes of 
 
 ### Pinning steps to CPUs
 
-The CPU quota limits a step to its threads' worth of CPU time, spread over every CPU. With `resources.pin = true`, each step is instead run on as many CPUs as it holds threads, and no other step runs on those CPUs while it does. A step's processes are started with their CPU affinity set to its CPUs, so a tool that sizes itself by the CPUs it may use, such as `make -j$(nproc)`, sees only those. It needs no enforcement, and works with either.
+The CPU quota limits a step to its threads' worth of CPU time, spread over every CPU. With `resources.pin = true`, each step is instead run on as many CPUs as it holds threads, and no other step runs on those CPUs while it does. A step's processes are started with their CPU affinity set to its CPUs, so a tool that sizes itself by the CPUs it may use, such as `make -j$(nproc)`, sees only those. It needs no enforcement, and works with either. It works on Linux and Windows; macOS cannot pin a process to CPUs.
 
 - **The `threads` pool must be no larger than the CPUs doris may run on**, or `doris run` exits 2, `CANNOT_RUN`, before any step starts. It is that size by default.
 - **A cache unit's children share the unit's CPUs.**

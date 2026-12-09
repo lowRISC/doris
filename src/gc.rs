@@ -26,6 +26,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::cache;
+use crate::lock::LockKind;
 use crate::tree;
 
 const ROOT_SCHEMA: &str = "doris/gc-root/1";
@@ -85,22 +86,8 @@ fn now() -> u64 {
 
 /// A time as `YYYYMMDD-HHMMSS` in UTC, so root IDs sort by age.
 fn stamp(time: u64) -> String {
-    // SAFETY: `gmtime_r` only reads the time and writes the `tm` it is given.
-    let tm = unsafe {
-        let t = time as libc::time_t;
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::gmtime_r(&t, &mut tm);
-        tm
-    };
-    format!(
-        "{:04}{:02}{:02}-{:02}{:02}{:02}",
-        tm.tm_year + 1900,
-        tm.tm_mon + 1,
-        tm.tm_mday,
-        tm.tm_hour,
-        tm.tm_min,
-        tm.tm_sec
-    )
+    let (year, month, day, hour, minute, second) = crate::sys::utc(time);
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
 }
 
 fn roots_dir(dir: &Path) -> PathBuf {
@@ -167,29 +154,29 @@ impl Lock {
         crate::lock::open(dir, "lock")
     }
 
-    /// `Ok(false)` if `op` is non-blocking and the lock is held.
-    fn flock(file: &File, op: libc::c_int) -> Result<bool> {
-        crate::lock::flock(file, op).context("locking the cache")
+    /// `Ok(false)` if `wait` is false and the lock is held.
+    fn lock(file: &File, kind: LockKind, wait: bool) -> Result<bool> {
+        crate::lock::lock(file, kind, wait).context("locking the cache")
     }
 
     pub fn shared(dir: &Path) -> Result<Lock> {
         let file = Lock::open(dir)?;
-        Lock::flock(&file, libc::LOCK_SH)?;
+        Lock::lock(&file, LockKind::Shared, true)?;
         Ok(Lock(file))
     }
 
     /// `None` if a run or another collection holds the lock.
     pub fn try_exclusive(dir: &Path) -> Result<Option<Lock>> {
         let file = Lock::open(dir)?;
-        Ok(Lock::flock(&file, libc::LOCK_EX | libc::LOCK_NB)?.then_some(Lock(file)))
+        Ok(Lock::lock(&file, LockKind::Exclusive, false)?.then_some(Lock(file)))
     }
 
     /// Waits for runs that are using the cache to finish.
     pub fn exclusive(dir: &Path) -> Result<Lock> {
         let file = Lock::open(dir)?;
-        if !Lock::flock(&file, libc::LOCK_EX | libc::LOCK_NB)? {
+        if !Lock::lock(&file, LockKind::Exclusive, false)? {
             eprintln!("waiting for doris runs that are using the cache to finish");
-            Lock::flock(&file, libc::LOCK_EX)?;
+            Lock::lock(&file, LockKind::Exclusive, true)?;
         }
         Ok(Lock(file))
     }

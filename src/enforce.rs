@@ -25,14 +25,16 @@
 //!   process moves itself into it between `fork` and `exec`. The directory
 //!   is removed when the step ends.
 //!
+//! Both are Linux only: on macOS and Windows, `resources.enforce` and
+//! `resources.measure` can only be `off`.
+//!
 //! Apart from either, `resources.pin` pins each step to as many CPUs as it
-//! holds threads, which the scheduler hands out: see [`allowed_cpus`].
+//! holds threads, which the scheduler hands out: see
+//! [`crate::sys::allowed_cpus`]. It works on Linux and Windows.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -59,6 +61,10 @@ impl Enforce {
     pub fn parse(value: &str) -> Result<Enforce> {
         match value {
             "off" => Ok(Enforce::Off),
+            "systemd" | "cgroup" if !CGROUPS => bail!(
+                "resources.enforce: `{value}` needs Linux; on {} it can only be `off`",
+                crate::sys::OS
+            ),
             "systemd" => Ok(Enforce::Systemd),
             "cgroup" => Ok(Enforce::Cgroup),
             _ => bail!("resources.enforce: `{value}` is not `off`, `systemd` or `cgroup`"),
@@ -100,6 +106,9 @@ impl Enforce {
 /// fails.
 const SYSTEMD_PROBE: [&str; 5] = ["systemd-run", "--user", "--scope", "--quiet", "true"];
 
+/// Whether this OS has cgroups, and so can enforce and measure with them.
+const CGROUPS: bool = cfg!(target_os = "linux");
+
 /// Where cgroup v2 is mounted.
 const CGROUP_FS: &str = "/sys/fs/cgroup";
 
@@ -114,15 +123,6 @@ fn own_cgroup() -> Result<PathBuf> {
         .find_map(|l| l.strip_prefix("0::"))
         .ok_or_else(|| anyhow!("doris is not in a cgroup v2 hierarchy"))?;
     Ok(Path::new(CGROUP_FS).join(path.trim_start_matches('/')))
-}
-
-fn writable(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
-        return false;
-    };
-    // SAFETY: `access` only reads the NUL-terminated path.
-    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
 }
 
 /// That `dir` is a cgroup doris can make a cgroup per step in: it has
@@ -158,7 +158,7 @@ pub fn check_cgroup(dir: Option<&Path>) -> Result<PathBuf> {
         dir.join("cgroup.procs"),
         dir.join("cgroup.subtree_control"),
     ] {
-        if !writable(&path) {
+        if !crate::sys::writable(&path) {
             bail!(
                 "{} is not writable: the cgroup is not delegated to this user",
                 path.display()
@@ -219,9 +219,9 @@ fn prepare(dir: Option<&Path>) -> Result<PathBuf> {
         }
         match fs::write(dir.join("cgroup.subtree_control"), &enable) {
             Ok(()) => return Ok(dir),
-            Err(e) if e.raw_os_error() == Some(libc::EBUSY) && tries < 10 => tries += 1,
+            Err(e) if e.kind() == io::ErrorKind::ResourceBusy && tries < 10 => tries += 1,
             Err(e) => {
-                let busy = e.raw_os_error() == Some(libc::EBUSY);
+                let busy = e.kind() == io::ErrorKind::ResourceBusy;
                 return Err(e).with_context(|| {
                     format!(
                         "enabling the {} controllers for the children of {}{}",
@@ -350,7 +350,11 @@ impl Slice {
                     .arg(program);
                 Ok(cmd)
             }
+            #[cfg(not(unix))]
+            Kind::Cgroup(_) => bail!("cgroups need Linux"),
+            #[cfg(unix)]
             Kind::Cgroup(dir) => {
+                use std::os::unix::process::CommandExt;
                 let dir = part.map_or(dir.clone(), |i| dir.join(format!("p{i}")));
                 let procs = dir.join("cgroup.procs");
                 let file = fs::OpenOptions::new()
@@ -367,7 +371,7 @@ impl Slice {
                         // `0` is the process that writes it.
                         let r = libc::write(file.as_raw_fd(), b"0".as_ptr().cast(), 1);
                         if r < 0 {
-                            return Err(io::Error::last_os_error());
+                            return Err(std::io::Error::last_os_error());
                         }
                         Ok(())
                     });
@@ -629,6 +633,7 @@ fn remove_cgroup(dir: &Path) {
             return;
         }
         // `cgroup.kill` is in Linux 5.14 and later; before that, each.
+        #[cfg(unix)]
         if fs::write(dir.join("cgroup.kill"), "1").is_err() {
             let procs = fs::read_to_string(dir.join("cgroup.procs")).unwrap_or_default();
             for pid in procs.split_whitespace().filter_map(|p| p.parse().ok()) {
@@ -685,6 +690,10 @@ impl Measure {
     pub fn parse(value: &str) -> Result<Measure> {
         match value {
             "auto" => Ok(Measure::Auto),
+            "systemd" | "cgroup" if !CGROUPS => bail!(
+                "resources.measure: `{value}` needs Linux; on {} it can be `auto` or `off`",
+                crate::sys::OS
+            ),
             "systemd" => Ok(Measure::Systemd),
             "cgroup" => Ok(Measure::Cgroup),
             "off" => Ok(Measure::Off),
@@ -721,6 +730,9 @@ pub fn cgroups(enforce: Enforce, measure: Measure) -> (Enforce, bool) {
 /// Whether `systemd-run` is there and can start a scope in the user's
 /// systemd manager. Asked once.
 fn systemd_answers() -> bool {
+    if !CGROUPS {
+        return false;
+    }
     static ANSWERS: OnceLock<bool> = OnceLock::new();
     *ANSWERS.get_or_init(|| {
         let [program, args @ ..] = SYSTEMD_PROBE;
@@ -978,49 +990,6 @@ fn percentile(values: &[f64], p: f64) -> f64 {
     sorted[i]
 }
 
-/// The CPUs this process may run on, by number, lowest first.
-pub fn allowed_cpus() -> Vec<usize> {
-    // SAFETY: `sched_getaffinity` writes only the set it is given, of the
-    // size it is told.
-    let set = unsafe {
-        let mut set: libc::cpu_set_t = std::mem::zeroed();
-        if libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &mut set) != 0 {
-            return Vec::new();
-        }
-        set
-    };
-    (0..libc::CPU_SETSIZE as usize)
-        // SAFETY: `CPU_ISSET` reads the set, for a CPU in range.
-        .filter(|&cpu| unsafe { libc::CPU_ISSET(cpu, &set) })
-        .collect()
-}
-
-/// Start `cmd`'s process on `cpus` only, and those it starts, unless they
-/// set their own. Nothing if `cpus` is empty.
-pub fn pin(cmd: &mut Command, cpus: &[usize]) {
-    if cpus.is_empty() {
-        return;
-    }
-    // SAFETY: the set is plain data, filled in before the fork.
-    let set = unsafe {
-        let mut set: libc::cpu_set_t = std::mem::zeroed();
-        for &cpu in cpus {
-            libc::CPU_SET(cpu, &mut set);
-        }
-        set
-    };
-    // SAFETY: between fork and exec only `sched_setaffinity`, a system
-    // call, on a set copied into the closure.
-    unsafe {
-        cmd.pre_exec(move || {
-            if libc::sched_setaffinity(0, size_of::<libc::cpu_set_t>(), &set) != 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-}
-
 /// CPUs as `0-3,6`, as `taskset` and systemd's `AllowedCPUs` write them.
 pub fn cpu_list(cpus: &[usize]) -> String {
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -1111,7 +1080,7 @@ pub fn disk_used(dir: &Path) -> u64 {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            total += meta.blocks() * 512;
+            total += crate::sys::disk_bytes(&meta);
             if meta.is_dir() {
                 dirs.push(entry.path());
             }
@@ -1137,6 +1106,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_slice_is_named_without_dashes_and_wraps_commands_in_a_scope() {
         let slice = Slice {
             kind: Kind::Systemd("doris_1_2.slice".into()),
@@ -1190,6 +1160,19 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(target_os = "linux"))]
+    fn cgroups_are_refused_off_linux() {
+        for v in ["systemd", "cgroup"] {
+            let e = Enforce::parse(v).unwrap_err().to_string();
+            assert!(e.contains("needs Linux"), "{e}");
+            assert!(Measure::parse(v).is_err());
+        }
+        assert_eq!(Enforce::parse("off").unwrap(), Enforce::Off);
+        assert_eq!(cgroups(Enforce::Off, Measure::Auto), (Enforce::Off, false));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
     fn a_directory_that_is_not_a_cgroup_fails_the_check() {
         let e = check_cgroup(Some(Path::new("/tmp"))).unwrap_err();
         assert!(
@@ -1203,7 +1186,7 @@ mod tests {
         assert_eq!(cpu_list(&[0, 1, 2, 3, 6, 8, 9]), "0-3,6,8-9");
         assert_eq!(cpu_list(&[5]), "5");
         assert_eq!(cpu_list(&[]), "");
-        assert!(!allowed_cpus().is_empty());
+        assert!(!crate::sys::allowed_cpus().is_empty());
     }
 
     #[test]
@@ -1225,6 +1208,7 @@ mod tests {
         fs::create_dir_all(dir.join("sub")).unwrap();
         fs::write(dir.join("sub/big"), vec![1u8; 1 << 20]).unwrap();
         // A link to something big outside is not counted.
+        #[cfg(unix)]
         std::os::unix::fs::symlink("/usr", dir.join("usr")).unwrap();
         let used = disk_used(&dir);
         assert!((1 << 20..4 << 20).contains(&used), "{used}");

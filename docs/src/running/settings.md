@@ -14,13 +14,13 @@ Project config is different. It says _what_ can run, is committed to the repo, a
 
 Settings are read in layers. Each later layer overrides the earlier ones, key by key:
 
-| Order | Layer             | Where                                                        | Typical use                                                       |
-| ----- | ----------------- | ------------------------------------------------------------ | ----------------------------------------------------------------- |
-| 1     | Built-in defaults | doris                                                        | Values for a laptop                                               |
-| 2     | System            | `/etc/doris/settings.*`                                      | Site policy: licence pool sizes, tool installs, [limits](#limits) |
-| 3     | User              | `$XDG_CONFIG_HOME/doris/settings.*`, else `~/.config/doris/` | Personal preferences: how long to keep things, [limits](#limits)  |
-| 4     | Checkout          | `.doris/settings.*` in the repo root, untracked              | One checkout's tweaks                                             |
-| 5     | Command line      | `--settings FILE`, then `-j N`, then each `--set KEY=VALUE`  | This command only. CI passes its settings as a file               |
+| Order | Layer             | Where                                                                                       | Typical use                                                       |
+| ----- | ----------------- | ------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| 1     | Built-in defaults | doris                                                                                       | Values for a laptop                                               |
+| 2     | System            | `/etc/doris/settings.*` (`%ProgramData%\doris` on Windows)                                  | Site policy: licence pool sizes, tool installs, [limits](#limits) |
+| 3     | User              | `$XDG_CONFIG_HOME/doris/settings.*`, else `~/.config/doris/` (`%APPDATA%\doris` on Windows) | Personal preferences: how long to keep things, [limits](#limits)  |
+| 4     | Checkout          | `.doris/settings.*` in the repo root, untracked                                             | One checkout's tweaks                                             |
+| 5     | Command line      | `--settings FILE`, then `-j N`, then each `--set KEY=VALUE`                                 | This command only. CI passes its settings as a file               |
 
 - **A settings file can be HJSON, TOML or JSON**: `settings.hjson`, `settings.toml` or `settings.json`. Two at the same layer is an error, rather than one silently winning.
 - **A file is a table of keys**, nested or not: `pools: { xcelium: 2 }` and `"pools.xcelium": 2` are the same key. No key takes a list: `plugins.path` takes its directories as one value, separated by `:`.

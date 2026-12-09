@@ -180,9 +180,12 @@ impl PluginTool {
     }
 }
 
-/// A path as the interface has it: text.
+/// A path as the interface has it: text, with `/` between its parts on
+/// every OS. Plugins are WebAssembly, whose paths are Unix paths: one with
+/// `\` in it would be a single name to them. Windows reads `C:/x/y` as
+/// `C:\x\y`.
 fn text(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
+    String::from_utf8_lossy(&crate::sys::path_bytes(p)).into_owned()
 }
 
 fn arg(a: types::Arg) -> Arg {

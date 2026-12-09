@@ -15,8 +15,9 @@ use crate::step::Invocation;
 
 pub struct Ui {
     root: PathBuf,
-    /// The root with a trailing separator, as it appears in messages.
-    prefix: String,
+    /// The root with a trailing separator, as it appears in messages: with
+    /// `/`, and on Windows with `\` too.
+    prefixes: Vec<String>,
     /// Whether stdout gets ANSI colours.
     color: bool,
     /// The lines of the status table at the bottom of the terminal, if
@@ -57,11 +58,20 @@ impl Style {
     }
 }
 
+/// `root` with a trailing separator, each way it may be written.
+fn prefixes(root: &Path) -> Vec<String> {
+    let mut out = vec![format!("{}/", root.display())];
+    if cfg!(windows) {
+        out.push(format!("{}\\", root.display()));
+    }
+    out
+}
+
 impl Ui {
     pub fn new(root: &Path) -> Ui {
         Ui {
             root: root.to_owned(),
-            prefix: format!("{}/", root.display()),
+            prefixes: prefixes(root),
             color: false,
             live: None,
             strict: false,
@@ -102,16 +112,10 @@ impl Ui {
 
     /// How many characters fit on a line of the terminal.
     pub fn width(&self) -> usize {
-        // SAFETY: `ioctl` with `TIOCGWINSZ` only writes to the `winsize` it
-        // is given, which is valid for the call.
-        let cols = unsafe {
-            let mut size: libc::winsize = std::mem::zeroed();
-            match libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &mut size) {
-                0 => size.ws_col as usize,
-                _ => 0,
-            }
-        };
-        if cols == 0 { 80 } else { cols }
+        match crate::sys::terminal_width() {
+            0 => 80,
+            cols => cols,
+        }
     }
 
     /// Print with `print`, above the status table if there is one.
@@ -162,7 +166,7 @@ impl Ui {
     pub fn path(&self, p: &Path) -> String {
         match p.strip_prefix(&self.root) {
             Ok(r) if r.as_os_str().is_empty() => ".".to_string(),
-            Ok(r) => r.display().to_string(),
+            Ok(r) => crate::sys::slashed(r),
             Err(_) => p.display().to_string(),
         }
     }
@@ -171,13 +175,17 @@ impl Ui {
     /// built with absolute paths, since they also go into result files, and
     /// are shortened here as they are printed.
     pub fn text(&self, text: &str) -> String {
-        text.replace(&self.prefix, "")
+        self.prefixes
+            .iter()
+            .fold(text.to_owned(), |t, p| t.replace(p, ""))
     }
 
     /// A command line. Commands run in their own directories, so a bare
     /// relative path would be misleading: the root is written `<root>`.
     pub fn command(&self, inv: &Invocation) -> String {
-        inv.to_string().replace(&self.prefix, "<root>/")
+        self.prefixes
+            .iter()
+            .fold(inv.to_string(), |t, p| t.replace(p, "<root>/"))
     }
 
     /// A line of run progress, prefixed with the local time of day so a log
@@ -237,15 +245,8 @@ fn draw(lines: &[String]) {
 
 /// The local time of day, as `HH:MM:SS`.
 fn clock() -> String {
-    // SAFETY: `time` accepts a null pointer, and `localtime_r` only writes to
-    // the `tm` it is given, which is valid for the call.
-    let tm = unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        tm
-    };
-    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+    let t = crate::sys::local_time();
+    format!("{:02}:{:02}:{:02}", t.hour, t.minute, t.second)
 }
 
 #[cfg(test)]

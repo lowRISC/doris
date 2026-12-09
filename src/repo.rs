@@ -386,8 +386,7 @@ pub fn locate(start: &Path, project: Option<&Path>) -> Result<Location> {
     let file = match project {
         Some(file) => {
             let file = start.join(file);
-            let file = file
-                .canonicalize()
+            let file = crate::sys::canonicalize(&file)
                 .with_context(|| format!("resolving {}", file.display()))?;
             if config::schema_of(&file)?.as_deref() != Some(PROJECT_SCHEMA) {
                 bail!(
@@ -405,7 +404,7 @@ pub fn locate(start: &Path, project: Option<&Path>) -> Result<Location> {
     let root = match config::parse::<RootKey>(&file).ok().and_then(|k| k.root) {
         Some(rel) => {
             let root = dir.join(&rel);
-            root.canonicalize().with_context(|| {
+            crate::sys::canonicalize(&root).with_context(|| {
                 format!(
                     "{}: root `{}` is not a directory",
                     file.display(),
@@ -432,8 +431,7 @@ pub fn work_dir(root: &Path) -> PathBuf {
 /// The project file nearest above `start`, and its directory. Files of the
 /// same name without the project schema are skipped.
 fn find_project(start: &Path) -> Result<(PathBuf, PathBuf)> {
-    let start = start
-        .canonicalize()
+    let start = crate::sys::canonicalize(start)
         .with_context(|| format!("resolving {}", start.display()))?;
     for dir in start.ancestors() {
         if let Some(file) = find_config(dir, PROJECT_STEM, PROJECT_SCHEMA)? {
@@ -758,7 +756,7 @@ mod tests {
         put(&root, "ip/kmac/design.hjson", &design("kmac"));
 
         let repo = discover(&root.join("ip/aes/dv"));
-        assert_eq!(repo.root, root.canonicalize().unwrap());
+        assert_eq!(repo.root, crate::sys::canonicalize(&root).unwrap());
         let names: Vec<_> = repo.designs.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["aes", "kmac"]);
         let aes = &repo.designs[0];
@@ -854,7 +852,10 @@ mod tests {
         );
         let err = discover_err(&root);
         assert!(err.contains("tag `*`"), "{err}");
-        assert!(err.contains("ip/aes/design.hjson"), "{err}");
+        assert!(
+            err.replace('\\', "/").contains("ip/aes/design.hjson"),
+            "{err}"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1183,7 +1184,7 @@ mod tests {
         let (repo, diag) = Repo::discover(&root, Some(file)).unwrap();
         assert!(diag.errors.is_empty(), "{:?}", diag.errors);
         let repo = repo.unwrap();
-        assert_eq!(repo.root, root.canonicalize().unwrap());
+        assert_eq!(repo.root, crate::sys::canonicalize(&root).unwrap());
         assert_eq!(repo.designs[0].name, "aes");
         assert_eq!(find_root(&root, Some(file)), Some(repo.root.clone()));
         // Not found by walking up: it is not at the root.

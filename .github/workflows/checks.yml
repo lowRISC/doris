@@ -36,3 +36,27 @@ jobs:
 
       - name: cargo package
         run: nix develop --command bash -c 'scripts/prebuild-plugins.sh && cargo package --locked --allow-dirty'
+
+  # macOS and Windows: Clippy and the tests. Linux's run in the flake check.
+  # Not through Nix, which has no Windows: with rustup's toolchain, which
+  # links the wasm32 plugins with its own rust-lld.
+  other-platforms:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked

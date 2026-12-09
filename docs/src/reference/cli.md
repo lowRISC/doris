@@ -329,6 +329,27 @@ A step that finished before the interrupt keeps its cache entry, so the next run
 
 ## Where doris runs
 
-doris runs on Linux only. It reads `/proc/net/tcp` to see when a service is listening, puts each command in its own process group, and locks the cache with `flock`.
+doris runs on Linux, macOS and Windows. What differs between them is kept in one module, `sys`:
+
+|                                          | Linux                                            | macOS                          | Windows                                                                    |
+| ---------------------------------------- | ------------------------------------------------ | ------------------------------ | -------------------------------------------------------------------------- |
+| A command and what it starts             | A process group                                  | A process group                | A job object, with a console process group of its own                      |
+| Stopping one                             | SIGTERM, then SIGKILL                            | SIGTERM, then SIGKILL          | Ctrl-Break, then the job is ended                                          |
+| What a step used                         | `wait4`, and a cgroup where there is one         | `wait4`                        | The job's accounting: CPU time, and its largest process's committed memory |
+| When a service is listening              | `/proc/net/tcp`                                  | `netstat`                      | The system's TCP table                                                     |
+| Locks on the cache and job directories   | `flock`                                          | `flock`                        | `LockFileEx`                                                               |
+| `resources.enforce`, `resources.measure` | `systemd`, `cgroup` or `off`                     | `off` only                     | `off` only                                                                 |
+| `resources.pin`                          | Yes                                              | No: macOS cannot pin a process | Yes, to the first 64 CPUs                                                  |
+| The cache                                | `$XDG_CACHE_HOME/doris`, else `~/.cache/doris`   | The same                       | `$XDG_CACHE_HOME\doris`, else `%LOCALAPPDATA%\doris`                       |
+| User settings                            | `$XDG_CONFIG_HOME/doris`, else `~/.config/doris` | The same                       | `$XDG_CONFIG_HOME\doris`, else `%APPDATA%\doris`                           |
+| System settings                          | `/etc/doris`                                     | `/etc/doris`                   | `%ProgramData%\doris`                                                      |
+
+On Windows:
+
+- **Programs are found as `cmd.exe` finds them**, by `PATHEXT`: a tool named `verilator` is `verilator.exe` on `PATH`.
+- **A step that runs a shell script needs `bash` on `PATH`**, such as Git for Windows' or MSYS2's. The check before a run says so if it is missing.
+- **Symlinks need Developer Mode on, or an administrator.** A step whose outputs hold one fails to copy them without it.
+- **Relative paths doris prints, passes to plugins and writes into generated files are joined with `/`**, as on Linux and macOS, so they read the same on every OS. Windows reads `/` as a separator.
+- **The EDA tools are the limit.** Xcelium, IMC and AscentLint run only on Linux. Verilator, Verible and slang build for macOS and for Windows, the latter under MSYS2.
 
 It needs `git` on `PATH` and expects the repo to be a git checkout. Git decides which files of an input directory are hashed and copied: tracked files, plus untracked files that aren't ignored. Outside a git checkout, or in a directory git ignores entirely, every file counts. The `revision` in a result file, and the branch and commit in a GC root, are left out if git can't give them.

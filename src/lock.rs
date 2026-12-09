@@ -2,7 +2,7 @@
 // Licensed under the Apache License, Version 2.0, see LICENSE for details.
 // SPDX-License-Identifier: Apache-2.0
 
-//! `flock` locks: the cache's, and each job's working directory's.
+//! File locks: the cache's, and each job's working directory's.
 //!
 //! A run holds the lock of each job it runs, from before its first step
 //! until it ends. Two runs in one checkout can then run at once: runs of
@@ -11,29 +11,19 @@
 //! directories, so two runs never each wait for the other.
 
 use std::fs::{self, File};
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
+pub use crate::sys::LockKind;
+
 /// The lock file in a job's working directory.
 pub const JOB_LOCK: &str = ".doris-lock";
 
-/// `flock(file, op)`: `Ok(false)` if `op` is non-blocking and the lock is
-/// held.
-pub fn flock(file: &File, op: libc::c_int) -> Result<bool> {
-    loop {
-        // SAFETY: `flock` on a descriptor that is open for the call.
-        if unsafe { libc::flock(file.as_raw_fd(), op) } == 0 {
-            return Ok(true);
-        }
-        let e = std::io::Error::last_os_error();
-        match e.raw_os_error() {
-            Some(libc::EINTR) => {}
-            Some(libc::EWOULDBLOCK) => return Ok(false),
-            _ => return Err(e).context("taking a lock"),
-        }
-    }
+/// Take a `kind` lock on `file`: `Ok(false)` if `wait` is false and
+/// another holder has it.
+pub fn lock(file: &File, kind: LockKind, wait: bool) -> Result<bool> {
+    crate::sys::lock(file, kind, wait).context("taking a lock")
 }
 
 /// Open (making it if need be) the lock file `name` in `dir`.
@@ -65,9 +55,9 @@ impl JobLocks {
         let mut held = Vec::with_capacity(dirs.len());
         for dir in dirs {
             let file = open(dir, JOB_LOCK)?;
-            if !flock(&file, libc::LOCK_EX | libc::LOCK_NB)? {
+            if !lock(&file, LockKind::Exclusive, false)? {
                 waiting(dir);
-                flock(&file, libc::LOCK_EX)?;
+                lock(&file, LockKind::Exclusive, true)?;
             }
             held.push(file);
         }
@@ -122,7 +112,7 @@ pub fn in_use(dir: &Path, root: &Path) -> bool {
     job_dirs.iter().any(|d| {
         File::open(d.join(JOB_LOCK))
             .ok()
-            .and_then(|f| flock(&f, libc::LOCK_SH | libc::LOCK_NB).ok())
+            .and_then(|f| lock(&f, LockKind::Shared, false).ok())
             .is_some_and(|got| !got)
     })
 }
@@ -165,13 +155,15 @@ mod tests {
         assert!(!in_use(&root.join("lint").join("other"), &root));
 
         // A second holder of the same job would wait: the lock is a new
-        // open file description, so `flock` treats it as another holder.
+        // open file description, so it counts as another holder.
         let file = open(&job, JOB_LOCK).unwrap();
-        assert!(!flock(&file, libc::LOCK_EX | libc::LOCK_NB).unwrap());
+        assert!(!lock(&file, LockKind::Exclusive, false).unwrap());
 
         drop(locks);
         assert!(!in_use(&step, &root));
-        assert!(flock(&file, libc::LOCK_EX | libc::LOCK_NB).unwrap());
+        assert!(lock(&file, LockKind::Exclusive, false).unwrap());
+        // Windows removes no directory with a file open in it.
+        drop(file);
         fs::remove_dir_all(&root).unwrap();
     }
 }

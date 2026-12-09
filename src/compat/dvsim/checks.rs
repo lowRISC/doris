@@ -291,7 +291,7 @@ fn others(waivers: &[String], kind: Kind) -> Result<Vec<String>> {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".tcl"))
             })
-            .map(|p| p.display().to_string())
+            .map(|p| crate::sys::slashed(&p))
             .collect();
         here.sort();
         found.extend(here);
@@ -386,7 +386,7 @@ pub(super) mod tests {
         assert_eq!(c["schema"], "dv/cdc/1");
         assert_eq!(c["target"], "syn");
         assert_eq!(c["mappings"], json!(["lowrisc:prim_generic:all:0.1"]));
-        let r = root.display();
+        let r = crate::sys::slashed(&root);
         assert_eq!(
             c["constraints"],
             json!([
@@ -420,7 +420,7 @@ pub(super) mod tests {
         let rdc = &checks[1];
         assert_eq!(rdc.kind, Kind::Rdc);
         let c = &rdc.config;
-        let r = root.display();
+        let r = crate::sys::slashed(&root);
         assert_eq!(
             c["constraints"],
             json!([format!("{r}/hw/top_a/syn/chip_a_asic.sdc")])

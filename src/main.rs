@@ -23,6 +23,7 @@ mod serve;
 mod settings;
 mod status;
 mod step;
+mod sys;
 mod tools;
 mod tops;
 mod tree;

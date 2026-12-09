@@ -70,20 +70,19 @@ pub fn search_path(dirs: &[PathBuf], base: Option<&OsStr>) -> Option<OsString> {
 
 /// Find a program the way `execvp` would, on `PATH` with `dirs` in front.
 pub fn which_in(program: &Path, dirs: &[PathBuf]) -> Option<PathBuf> {
+    let names = crate::sys::executable_names(program);
     if program.components().count() > 1 {
-        return Some(program.to_owned());
+        let found = names.iter().find(|p| is_executable(p));
+        return Some(found.unwrap_or(&program.to_owned()).to_owned());
     }
     let path = search_path(dirs, None).or_else(|| std::env::var_os("PATH"))?;
     std::env::split_paths(&path)
-        .map(|d| d.join(program))
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
         .find(|p| is_executable(p))
 }
 
 pub fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
+    std::fs::metadata(p).is_ok_and(|m| crate::sys::is_executable_meta(&m))
 }
 
 /// The host, as a tool's `probe` sees it: it can run a command and read a
@@ -991,10 +990,13 @@ mod tests {
         assert_eq!(search_path(&[], None), None);
         let path = search_path(
             &dirs_of(&paths, ["xcelium"]),
-            Some(OsStr::new("/usr/bin:/bin")),
+            Some(&std::env::join_paths(["/usr/bin", "/bin"]).unwrap()),
         )
         .unwrap();
-        assert_eq!(path, OsString::from("/eda/xcelium/bin:/usr/bin:/bin"));
+        assert_eq!(
+            path,
+            std::env::join_paths(["/eda/xcelium/bin", "/usr/bin", "/bin"]).unwrap()
+        );
     }
 
     #[test]
@@ -1146,6 +1148,7 @@ mod capability_tests {
     }
 
     #[test]
+    #[cfg(unix)] // Runs `sh`, `echo`, `true` and `false`, which Windows does not have.
     fn a_probe_asks_the_host_once_and_fails_for_a_missing_tool() {
         let env = ToolEnv::host();
         assert!(Bare.probe(&env).is_err());

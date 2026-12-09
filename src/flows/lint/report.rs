@@ -363,7 +363,8 @@ mod tests {
         assert!(page.contains("<a href=\"lint/stderr.log\">stderr.log</a>"));
         // A file in the job's directory is linked; one outside is not.
         assert!(page.contains("href=\"filelist/work/src/a_0/rtl/a.sv\""));
-        assert!(!page.contains("href=\"/opt/lib/b.sv\""));
+        // (`/opt` is only absolute on Unix.)
+        assert!(cfg!(windows) || !page.contains("href=\"/opt/lib/b.sv\""));
 
         assert!(write(&flow, &["missing".into()]).is_err());
         fs::remove_dir_all(flow).unwrap();

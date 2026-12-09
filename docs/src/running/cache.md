@@ -20,7 +20,7 @@ doris run FLOW --no-cache  # run every step, and neither read nor write the cach
 
 `--no-store` reads the cache as usual. A step that runs is not stored: its outputs are hashed, so the steps downstream of it still get keys and can still come from the cache, but nothing is written. `--no-cache` is `--rerun --no-store`, and the run has no [GC root](gc.md), as it uses no entry.
 
-The cache is per user, in `$XDG_CACHE_HOME/doris`, or `~/.cache/doris`. It is shared by every checkout and every project, so a second worktree of the same commit starts warm. [Cleaning the cache](gc.md) covers how it is kept from growing without limit.
+The cache is per user, in `$XDG_CACHE_HOME/doris`, or `~/.cache/doris` (`%LOCALAPPDATA%\doris` on Windows). It is shared by every checkout and every project, so a second worktree of the same commit starts warm. [Cleaning the cache](gc.md) covers how it is kept from growing without limit.
 
 ## What is in a key
 

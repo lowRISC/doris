@@ -39,7 +39,7 @@ FuseSoC resolves every design's sources in both flows. Synthesis, CDC, RDC and f
 
 ## Compatibility
 
-- **Linux only.** doris relies on `/proc`, process groups and `flock`. It needs `git` on `PATH`, and expects the project to be a git checkout.
+- **Linux, macOS and Windows.** Enforcing what a step holds, with cgroups, is Linux only, as are some of the EDA tools doris drives. See [Where doris runs](https://lowrisc.github.io/doris/reference/cli.html#where-doris-runs). doris needs `git` on `PATH`, and expects the project to be a git checkout.
 - **Bring your own tools.** doris never installs or downloads a tool. Run it inside the project's own environment, where FuseSoC, the simulators and the linters are already on `PATH`; `doris check` lists anything missing. Tool versions are part of each step's cache key, so changing a tool reruns the steps that use it.
 - **Pre-release.** doris is at version 0.1.0 and has not had its first release. Commands, options and file formats may still change.
 - **Versioned formats.** Every config file names its format and version in a `schema` key (`dv/project/1`, `dv/design/1`, `dv/testrig/1`, `dv/lint/1`), as does every result file (`dv/testrig-result/1`, `dv/lint-result/1`). The tool plugin interface is the WIT package `doris:plugin@0.1.0`.
@@ -71,7 +71,7 @@ Use `-C DIR` to run against a repo other than the current directory. Paths in do
 
 A run prints a line when each step starts and ends, with the time of day. Between them, a step that runs prints what it is doing: each service starting and listening, the command starting and ending, each service being stopped, and the result being cached.
 
-Steps are cached in `$XDG_CACHE_HOME/doris` (`~/.cache/doris`): a step whose command, inputs, tool versions and upstream outputs haven't changed is not run again. `doris plan` shows which steps are cached, and `doris run --rerun` runs them all anyway. A generated TestRIG run is cached under its seed, so a run with a newly picked seed always runs; `--replay` runs are cached too.
+Steps are cached in `$XDG_CACHE_HOME/doris` (`~/.cache/doris`, or `%LOCALAPPDATA%\doris` on Windows): a step whose command, inputs, tool versions and upstream outputs haven't changed is not run again. `doris plan` shows which steps are cached, and `doris run --rerun` runs them all anyway. A generated TestRIG run is cached under its seed, so a run with a newly picked seed always runs; `--replay` runs are cached too.
 
 Every run writes a GC root to the cache, which keeps the entries it used. The cache is cleaned by hand:
 

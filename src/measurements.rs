@@ -107,27 +107,11 @@ pub struct Host {
 
 impl Host {
     pub fn this() -> Host {
-        let read = |p: &str| fs::read_to_string(p).ok();
         Host {
-            name: read("/proc/sys/kernel/hostname").map(|s| s.trim().to_owned()),
-            cpu: read("/proc/cpuinfo").and_then(|t| {
-                t.lines()
-                    .find_map(|l| l.strip_prefix("model name"))
-                    .and_then(|l| l.split_once(':'))
-                    .map(|(_, v)| v.trim().to_owned())
-            }),
-            cpus: crate::enforce::allowed_cpus().len(),
-            memory_bytes: read("/proc/meminfo").and_then(|t| {
-                let kb: u64 = t
-                    .lines()
-                    .find_map(|l| l.strip_prefix("MemTotal:"))?
-                    .trim()
-                    .trim_end_matches("kB")
-                    .trim()
-                    .parse()
-                    .ok()?;
-                Some(kb * 1024)
-            }),
+            name: crate::sys::host_name(),
+            cpu: crate::sys::cpu_model(),
+            cpus: crate::sys::allowed_cpus().len(),
+            memory_bytes: crate::sys::total_memory(),
         }
     }
 }
