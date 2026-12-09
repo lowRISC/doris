@@ -605,6 +605,15 @@ fn plan_job(
         }
     }
     run_step.timeout = cfg.timeout;
+    // While it runs, the groups or traces QCVEngine has got through.
+    let noun = match mode {
+        Mode::Generate => "groups",
+        Mode::Replay => "traces",
+    };
+    run_step = run_step.progress(Arc::new(move |dir: &Path| {
+        let log = fs::read(dir.join("stdout.log")).ok()?;
+        engine_progress(&String::from_utf8_lossy(&log), noun)
+    }));
     // Any exit code completes, as long as the summary was written: QCVEngine
     // exits with its failure count, but a crash can exit 1 too.
     run_step.complete_on = ExitCodes::Any;
@@ -809,6 +818,32 @@ fn first_number(text: &str) -> Option<u32> {
         .take_while(char::is_ascii_digit)
         .collect();
     digits.parse().ok()
+}
+
+/// How far QCVEngine has got, from its output so far: `groups: 9 passed, 1
+/// failed, 7 skipped`. `None` before the first group or trace has a verdict.
+/// QCVEngine writes a group's heading only with its verdict, so which group
+/// it is on can't be told.
+fn engine_progress(log: &str, noun: &str) -> Option<String> {
+    let mut tests = parse_engine_log(log);
+    tests.retain(|t| t.outcome != "not finished");
+    // In the same order whatever comes first, so the line reads the same
+    // from one update to the next.
+    let order = ["passed", "failed", "skipped"];
+    let rank = |o: &str| order.iter().position(|k| *k == o).unwrap_or(order.len());
+    tests.sort_by_key(|t| rank(&t.outcome));
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for t in &tests {
+        match counts.last_mut() {
+            Some((o, n)) if *o == t.outcome => *n += 1,
+            _ => counts.push((&t.outcome, 1)),
+        }
+    }
+    if counts.is_empty() {
+        return None;
+    }
+    let said: Vec<String> = counts.iter().map(|(o, n)| format!("{n} {o}")).collect();
+    Some(format!("{noun}: {}", said.join(", ")))
 }
 
 /// What QCVEngine's output says about each test group or replayed trace.
@@ -1200,6 +1235,26 @@ mod tests {
             passed,
             run,
         }
+    }
+
+    #[test]
+    fn says_how_far_the_engine_has_got() {
+        let log = "connecting to implementation-A ...\narith -- Arithmetic Verification:\n";
+        assert_eq!(engine_progress(log, "groups"), None);
+        let log = "arith -- Arithmetic Verification:\n+++ OK, passed 10 tests.\n\
+                   Warning: skipping tsc since architecture requirements not met\n\
+                   mem -- Memory Verification:\n*** Failed! Falsified (after 3 tests):\n\
+                   control -- Control Flow Verification:\n+++ OK, passed 10 tests.\n";
+        assert_eq!(
+            engine_progress(log, "groups").as_deref(),
+            Some("groups: 2 passed, 1 failed, 1 skipped")
+        );
+        // A line still being written is not read as a verdict.
+        let log = "Reading trace from /t/a.S\nNo Failure.\nReading trace from /t/b.S\nNo Fai";
+        assert_eq!(
+            engine_progress(log, "traces").as_deref(),
+            Some("traces: 1 passed")
+        );
     }
 
     #[test]
