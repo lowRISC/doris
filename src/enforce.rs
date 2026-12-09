@@ -83,16 +83,22 @@ impl Enforce {
                 Precheck::Program("systemd-run".into()),
                 Precheck::Program("systemctl".into()),
                 Precheck::Program("busctl".into()),
-                Precheck::Command(
-                    ["systemctl", "--user", "show", "--property=Version"]
-                        .map(String::from)
-                        .to_vec(),
-                ),
+                Precheck::Command(SYSTEMD_PROBE.map(String::from).to_vec()),
             ],
             Enforce::Cgroup => vec![Precheck::Cgroup(cgroup.map(Path::to_owned))],
         }
     }
 }
+
+/// A command that succeeds only if steps can be started with systemd: a
+/// scope in the user's manager, made as each step's processes are.
+///
+/// Not `systemctl --user show`, which is not the same question. Under a
+/// chroot, as in an FHS sandbox such as Nix's `buildFHSEnv` makes,
+/// `systemctl` says "Running in chroot, ignoring command" and exits 0
+/// without asking a manager, while `systemd-run` has no such shortcut and
+/// fails.
+const SYSTEMD_PROBE: [&str; 5] = ["systemd-run", "--user", "--scope", "--quiet", "true"];
 
 /// Where cgroup v2 is mounted.
 const CGROUP_FS: &str = "/sys/fs/cgroup";
@@ -693,14 +699,15 @@ pub fn cgroups(enforce: Enforce, measure: Measure) -> (Enforce, bool) {
     }
 }
 
-/// Whether `systemd-run` is there and the user's systemd manager answers.
-/// Asked once.
+/// Whether `systemd-run` is there and can start a scope in the user's
+/// systemd manager. Asked once.
 fn systemd_answers() -> bool {
     static ANSWERS: OnceLock<bool> = OnceLock::new();
     *ANSWERS.get_or_init(|| {
-        crate::tools::which_in(Path::new("systemd-run"), &[]).is_some()
-            && Command::new("systemctl")
-                .args(["--user", "show", "--property=Version"])
+        let [program, args @ ..] = SYSTEMD_PROBE;
+        crate::tools::which_in(Path::new(program), &[]).is_some()
+            && Command::new(program)
+                .args(args)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
