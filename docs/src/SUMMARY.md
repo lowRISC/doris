@@ -17,6 +17,7 @@ SPDX-License-Identifier: Apache-2.0
   - [The cache](running/cache.md)
   - [Cleaning the cache](running/gc.md)
   - [Settings](running/settings.md)
+  - [Controlling a run](running/control.md)
   - [Results and reports](running/results.md)
 - [Flows](flows/index.md)
   - [TestRIG](flows/testrig.md)

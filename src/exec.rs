@@ -22,6 +22,7 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::cache::{Cache, OutputHash, Upstream};
 use crate::clean::{self, Clean, Kind};
+use crate::control::{Change, Control};
 use crate::enforce::{Enforce, Measure, Measured, PartMeasured, Quota, Slice};
 use crate::status::Phase;
 use crate::step::{
@@ -224,6 +225,37 @@ impl Limits {
             }
         }
         needs
+    }
+
+    /// The smallest size of each pool `s` holds some of that `s` can run
+    /// with. What a cache unit holds, and the threads of a step that takes
+    /// every thread, shrink with the pool, so this can be less than what
+    /// `s` needs now.
+    pub fn fits(&self, s: &Step) -> BTreeMap<String, u64> {
+        let now = self.needs(s);
+        let mut fits = BTreeMap::new();
+        for (pool, &need) in &now {
+            let at = |size: u64| {
+                let mut limits = self.clone();
+                limits.pools.insert(pool.clone(), size);
+                limits.needs(s).get(pool).copied().unwrap_or(0)
+            };
+            // What it needs grows with the pool, up to what it needs now,
+            // which the pool has: the first size it fits in is found by
+            // giving it what it asks for until it asks for no more.
+            let mut size = at(1);
+            let mut fit = None;
+            for _ in 0..64 {
+                let asked = at(size.max(1));
+                if asked <= size.max(1) {
+                    fit = Some(size);
+                    break;
+                }
+                size = asked;
+            }
+            fits.insert(pool.clone(), fit.unwrap_or(need));
+        }
+        fits
     }
 
     /// The size of a pool now, if it is limited.
@@ -977,6 +1009,211 @@ fn report_finished(
     }
 }
 
+/// Where a step is, as the status table and the control socket show it.
+fn phase(state: &State, track: &Track) -> Phase {
+    match state {
+        State::Pending if track.held_back.is_some() => Phase::Waiting,
+        State::Pending => Phase::Queued,
+        State::Parked(_) => Phase::Waiting,
+        State::Running => Phase::Running,
+        State::Done(done) => match done.outcome {
+            Outcome::Passed => Phase::Passed,
+            Outcome::Failed(_) => Phase::Failed,
+            Outcome::StepError(_) | Outcome::SetupError(_) => Phase::Error,
+            Outcome::Skipped => Phase::Skipped,
+        },
+    }
+}
+
+/// What the scheduler sends itself: a step's thread, with what it found,
+/// how long it took, and whether it was a look-up; or the control socket,
+/// with a change to apply.
+enum Msg {
+    Ended(usize, Box<Found>, Duration, bool),
+    Control,
+}
+
+/// A run as the control socket shows it, and what it has sent so far.
+struct Steered<'c> {
+    control: &'c Control,
+    started: String,
+    /// Bumped by each change applied.
+    generation: u64,
+    /// Each step's phase, as last sent.
+    sent: Vec<Phase>,
+    /// The smallest size of each pool each step can run with.
+    fits: Vec<BTreeMap<String, u64>>,
+    pin_cpus: Option<u64>,
+    /// When the status was last published, and whether the run has moved
+    /// on since.
+    published: Option<Instant>,
+    behind: bool,
+}
+
+/// The scheduler's state that the control socket reads, and that a change
+/// of limits writes.
+struct Sched<'s, 'a> {
+    jobs: &'s [JobSteps<'a>],
+    nodes: &'s mut [Node<'a>],
+    state: &'s [State],
+    track: &'s [Track],
+    live: &'s mut Limits,
+    max_steps: &'s mut usize,
+    in_use: &'s BTreeMap<String, u64>,
+}
+
+impl Sched<'_, '_> {
+    /// Every pool that has a size or that a step holds some of, with its
+    /// size.
+    fn pools(&self) -> BTreeMap<String, Option<u64>> {
+        let mut names: BTreeSet<&str> = self.live.pools.keys().map(String::as_str).collect();
+        for node in self.nodes.iter() {
+            names.extend(node.needs.keys().map(String::as_str));
+        }
+        names
+            .into_iter()
+            .map(|p| (p.to_owned(), self.live.size(p)))
+            .collect()
+    }
+}
+
+impl<'c> Steered<'c> {
+    fn new(control: &'c Control, limits: &Limits, nodes: &[Node]) -> Steered<'c> {
+        Steered {
+            control,
+            started: crate::control::now(),
+            generation: 0,
+            sent: vec![Phase::Queued; nodes.len()],
+            fits: nodes.iter().map(|n| limits.fits(n.step)).collect(),
+            pin_cpus: limits.pin.then(|| crate::sys::allowed_cpus().len() as u64),
+            published: None,
+            behind: false,
+        }
+    }
+
+    fn views<'v>(&'v self, s: &'v Sched) -> Vec<crate::control::View<'v>> {
+        (0..s.nodes.len())
+            .map(|i| crate::control::View {
+                name: &s.nodes[i].step.name,
+                phase: phase(&s.state[i], &s.track[i]),
+                needs: &s.nodes[i].needs,
+                fits: &self.fits[i],
+                parked: matches!(s.state[i], State::Parked(_))
+                    && !matches!(s.track[i].held_by, Some(Held::Twin)),
+            })
+            .collect()
+    }
+
+    fn status(&self, s: &Sched, ended: bool) -> serde_json::Value {
+        let now = crate::control::Now {
+            started: &self.started,
+            ended,
+            generation: self.generation,
+            jobs_max: *s.max_steps,
+            pools: s.pools(),
+            in_use: s.in_use,
+        };
+        crate::control::status(&self.views(s), &now)
+    }
+
+    /// Publish the status, with an event for each step that moved on
+    /// since the last, and `more` after them.
+    fn publish(&mut self, s: &Sched, more: Vec<serde_json::Value>) {
+        let mut events = Vec::new();
+        for (i, sent) in self.sent.iter_mut().enumerate() {
+            let now = phase(&s.state[i], &s.track[i]);
+            if now != *sent {
+                let node = &s.nodes[i];
+                let job = s.jobs[node.job].label;
+                events.push(crate::control::step_event(job, &node.step.name, now));
+                *sent = now;
+            }
+        }
+        events.extend(more);
+        self.published = Some(Instant::now());
+        self.behind = false;
+        self.control.publish(self.status(s, false), &events);
+    }
+
+    /// How often the status is published while steps move on. Each time
+    /// counts every step, which on a large run is worth not doing at every
+    /// decision.
+    const EVERY: Duration = Duration::from_millis(100);
+
+    /// Publish the status if it has not been for a while, and otherwise
+    /// note that it is behind.
+    fn moved_on(&mut self, s: &Sched) {
+        match self.published {
+            Some(at) if at.elapsed() < Self::EVERY => self.behind = true,
+            _ => self.publish(s, Vec::new()),
+        }
+    }
+
+    /// How long the scheduler can wait for a step to end before the status
+    /// is published.
+    fn wait(&self) -> Duration {
+        match self.behind {
+            true => Self::EVERY,
+            false => Duration::from_secs(1),
+        }
+    }
+
+    /// Apply the changes clients asked for, each at once and as a whole,
+    /// and answer each once the status shows it.
+    fn apply(&mut self, s: &mut Sched) {
+        for request in self.control.requests() {
+            let views = self.views(s);
+            let mins = crate::control::mins(&views);
+            let rules = crate::control::Rules {
+                pin_cpus: self.pin_cpus,
+                mins: &mins,
+            };
+            let changes = crate::control::changes(&request.body, self.control.ceilings(), &rules);
+            drop(views);
+            let changes = match changes {
+                Ok(changes) => changes,
+                Err(reply) => {
+                    request.answer(reply);
+                    continue;
+                }
+            };
+            for change in &changes {
+                match change {
+                    Change::JobsMax(n) => {
+                        s.live.steps = *n;
+                        *s.max_steps = (*n).max(1);
+                    }
+                    Change::Pool(pool, Some(n)) => {
+                        s.live.pools.insert(pool.clone(), *n);
+                    }
+                    Change::Pool(pool, None) => {
+                        s.live.pools.remove(pool);
+                    }
+                }
+            }
+            // A step that holds what it needs keeps it, and gives back
+            // what it took. Every other needs what the pools ask now.
+            let threads = s.live.threads();
+            for (i, node) in s.nodes.iter_mut().enumerate() {
+                if !s.track[i].holds && !matches!(s.state[i], State::Done(_)) {
+                    node.needs = s.live.needs(node.step);
+                    node.all_threads = threads;
+                }
+            }
+            self.generation += 1;
+            let event = crate::control::limits_event(self.generation, *s.max_steps, &s.pools());
+            self.publish(s, vec![event]);
+            request.answer(crate::control::Reply {
+                code: 200,
+                body: serde_json::json!({
+                    "generation": self.generation,
+                    "applied": crate::control::applied(&changes),
+                }),
+            });
+        }
+    }
+}
+
 /// Shows the run's status as it changes: on a terminal a table that is
 /// redrawn in place, and otherwise a line for each step name when the last
 /// step of that name ends. A running step that says how far it has got has
@@ -1056,18 +1293,7 @@ impl Shown<'_> {
         }
         let mut board = crate::status::Board::default();
         for (i, node) in nodes.iter().enumerate() {
-            let phase = match &state[i] {
-                State::Pending if track[i].held_back.is_some() => Phase::Waiting,
-                State::Pending => Phase::Queued,
-                State::Parked(_) => Phase::Waiting,
-                State::Running => Phase::Running,
-                State::Done(done) => match done.outcome {
-                    Outcome::Passed => Phase::Passed,
-                    Outcome::Failed(_) => Phase::Failed,
-                    Outcome::StepError(_) | Outcome::SetupError(_) => Phase::Error,
-                    Outcome::Skipped => Phase::Skipped,
-                },
-            };
+            let phase = phase(&state[i], &track[i]);
             let label = jobs[node.job].label;
             let (job, done) = match phase {
                 Phase::Running => match self.progress(i, node, label, &track[i], elapsed) {
@@ -1122,6 +1348,7 @@ fn print_outcome(ui: &Ui, label: &str, step: &str, done: &Done) {
 ///
 /// `on_done` is called with a job's number and its steps as soon as the last
 /// of them has finished, while other jobs are still running.
+#[cfg(test)]
 pub fn run(
     ui: &Ui,
     jobs: &[JobSteps],
@@ -1129,7 +1356,21 @@ pub fn run(
     cache: Option<&Cache>,
     on_done: &mut dyn FnMut(usize, &[StepReport]),
 ) -> Run {
-    let max_steps = limits.steps.max(1);
+    run_steered(ui, jobs, limits, cache, None, on_done)
+}
+
+/// [`run`], with a control socket that shows the run as it goes, and that
+/// can change the step limit and the pools' sizes while it runs.
+pub fn run_steered(
+    ui: &Ui,
+    jobs: &[JobSteps],
+    limits: &Limits,
+    cache: Option<&Cache>,
+    control: Option<&Control>,
+    on_done: &mut dyn FnMut(usize, &[StepReport]),
+) -> Run {
+    let mut live = limits.clone();
+    let mut max_steps = live.steps.max(1);
     // Asked once: whether systemd answers is the same for every step.
     let cgroups = crate::enforce::cgroups(limits.enforce, limits.measure);
     let mut nodes: Vec<Node> = Vec::new();
@@ -1168,9 +1409,29 @@ pub fn run(
     let mut executing: HashMap<String, usize> = HashMap::new();
     let mut slot_waited = Duration::ZERO;
     let mut peak_steps = 0;
-    // Each step thread sends what it found, how long it took, and whether
-    // it was a look-up.
-    let (tx, rx) = mpsc::channel::<(usize, Found, Duration, bool)>();
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let mut steered = control.map(|c| Steered::new(c, limits, &nodes));
+    if let Some(control) = control {
+        let tx = std::sync::Mutex::new(tx.clone());
+        control.attach(Box::new(move || {
+            let tx = tx.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = tx.send(Msg::Control);
+        }));
+    }
+    // The scheduler's state, for the control socket.
+    macro_rules! sched {
+        () => {
+            Sched {
+                jobs,
+                nodes: &mut nodes,
+                state: &state,
+                track: &track,
+                live: &mut live,
+                max_steps: &mut max_steps,
+                in_use: &in_use,
+            }
+        };
+    }
     let t0 = Instant::now();
 
     let mut shown = Shown {
@@ -1182,7 +1443,10 @@ pub fn run(
     };
     thread::scope(|scope| {
         let mut running = 0;
-        loop {
+        'sched: loop {
+            if let Some(steered) = &mut steered {
+                steered.apply(&mut sched!());
+            }
             // Skip anything downstream of a step that did not pass.
             let mut changed = true;
             while changed {
@@ -1255,7 +1519,7 @@ pub fn run(
                             continue;
                         }
                         let names = || node.needs.keys().map(String::as_str);
-                        let short = limits.short_of(&node.needs, &in_use).map(|s| s.0);
+                        let short = live.short_of(&node.needs, &in_use).map(|s| s.0);
                         let behind = names().find(|p| awaited.contains(p));
                         if let Some(pool) = short.or(behind) {
                             if !matches!(track[i].held_by, Some(Held::Pool(_))) {
@@ -1265,11 +1529,11 @@ pub fn run(
                                     step.name,
                                     amount(node.needs[pool]),
                                     amount(in_use.get(pool).copied().unwrap_or(0)),
-                                    limits.size(pool).map_or("no limit".to_owned(), amount),
+                                    live.size(pool).map_or("no limit".to_owned(), amount),
                                 ));
                             }
                             track[i].held_by = Some(Held::Pool(pool.to_owned()));
-                            awaited.extend(names().filter(|p| limits.size(p).is_some()));
+                            awaited.extend(names().filter(|p| live.size(p).is_some()));
                             state[i] = State::Parked(parked);
                             continue;
                         }
@@ -1330,7 +1594,7 @@ pub fn run(
                 peak_steps = peak_steps.max(running);
                 let tx = tx.clone();
                 let opts = Opts {
-                    all_threads: limits.threads(),
+                    all_threads: live.threads(),
                     clean: limits.clean,
                     enforce: limits.enforce,
                     cgroups,
@@ -1360,10 +1624,13 @@ pub fn run(
                             Found::Done(execute(step, cache, p.key, upstream, &note, opts, &holds))
                         }
                     };
-                    let _ = tx.send((i, found, t.elapsed(), looks));
+                    let _ = tx.send(Msg::Ended(i, Box::new(found), t.elapsed(), looks));
                 });
             }
             shown.update(jobs, &nodes, &state, &track, t0.elapsed(), false);
+            if let Some(steered) = &mut steered {
+                steered.moved_on(&sched!());
+            }
             if running == 0 {
                 // Nothing is running, so nothing is held: a step that is
                 // still parked needs more of a pool than the pool has.
@@ -1372,7 +1639,7 @@ pub fn run(
                     if !matches!(state[i], State::Parked(_)) {
                         continue;
                     }
-                    let message = match limits.short_of(&nodes[i].needs, &in_use) {
+                    let message = match live.short_of(&nodes[i].needs, &in_use) {
                         Some(short) => Limits::too_much(short),
                         None => "could not be given its resources".to_owned(),
                     };
@@ -1390,10 +1657,18 @@ pub fn run(
             }
             // While nothing ends, the table's clock still moves on.
             let (i, found, took, looked) = loop {
-                match rx.recv_timeout(Duration::from_secs(1)) {
-                    Ok(ended) => break ended,
+                let wait = steered
+                    .as_ref()
+                    .map_or(Duration::from_secs(1), Steered::wait);
+                match rx.recv_timeout(wait) {
+                    Ok(Msg::Ended(i, found, took, looked)) => break (i, *found, took, looked),
+                    // A change of limits is applied at the top.
+                    Ok(Msg::Control) => continue 'sched,
                     // And running steps say how far they have got.
                     Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if let Some(steered) = steered.as_mut().filter(|s| s.behind) {
+                            steered.publish(&sched!(), Vec::new());
+                        }
                         shown.update(jobs, &nodes, &state, &track, t0.elapsed(), true);
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => panic!("step thread vanished"),
@@ -1443,6 +1718,11 @@ pub fn run(
     report_finished(jobs, &nodes, &state, &track, &mut reports, on_done);
     shown.update(jobs, &nodes, &state, &track, t0.elapsed(), true);
     ui.status_done();
+    if let Some(mut steered) = steered {
+        let sched = sched!();
+        steered.publish(&sched, Vec::new());
+        steered.control.end(steered.status(&sched, true));
+    }
     Run {
         jobs: reports.into_iter().map(Option::unwrap_or_default).collect(),
         metrics: RunMetrics {
@@ -1453,7 +1733,7 @@ pub fn run(
             pools: pools
                 .into_iter()
                 .map(|(name, count)| PoolUse {
-                    size: limits.size(&name),
+                    size: live.size(&name),
                     name,
                     peak: count.peak,
                     steps: count.steps,
@@ -4507,6 +4787,295 @@ mod run_tests {
         let err = validate(&[outer]).unwrap_err().to_string();
         assert!(err.contains("needs one of its own"), "{err}");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A step that holds `count` of `pool` and runs until `gate` exists.
+    fn gated(root: &Path, gate: &Path, name: &str, pool: &str, count: u64) -> Step {
+        let dir = root.join("work").join(name);
+        let script = format!(
+            "while [ ! -e '{}' ]; do sleep 0.02; done; echo {name} > out.txt",
+            gate.display()
+        );
+        let inv = sh(&script).resource(pool, count);
+        Step::exec(name, dir.clone(), inv).output("out", dir.join("out.txt"))
+    }
+
+    /// Ask the control socket, and wait until `done` says yes to the status.
+    fn status_until(socket: &Path, done: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            if let Ok((200, body)) = crate::control::request(socket, "GET", "/v1/status", None) {
+                let status: serde_json::Value = serde_json::from_str(&body).unwrap();
+                if done(&status) {
+                    return status;
+                }
+            }
+            assert!(Instant::now() < deadline, "the status never came");
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn put(socket: &Path, body: serde_json::Value) -> (u16, serde_json::Value) {
+        let (code, body) =
+            crate::control::request(socket, "PUT", "/v1/limits", Some(&body)).unwrap();
+        (code, serde_json::from_str(&body).unwrap())
+    }
+
+    /// Every count of a status's steps adds up to its total.
+    fn counts_add_up(status: &serde_json::Value) {
+        let sum = |c: &serde_json::Value| -> u64 {
+            Phase::ALL
+                .iter()
+                .map(|p| c[p.key()].as_u64().unwrap())
+                .sum()
+        };
+        let steps = &status["steps"];
+        assert_eq!(sum(steps), steps["total"].as_u64().unwrap(), "{status}");
+        let mut names = 0;
+        for row in status["by_name"].as_array().unwrap() {
+            assert_eq!(sum(row), row["total"].as_u64().unwrap(), "{status}");
+            names += sum(row);
+        }
+        assert_eq!(names, steps["total"].as_u64().unwrap(), "{status}");
+    }
+
+    #[test]
+    fn a_control_socket_shows_the_run_and_resizes_its_pools() {
+        use std::io::{BufRead, Read, Write};
+        use std::os::unix::net::UnixStream;
+
+        let root = tmp("control");
+        let gate = root.join("gate");
+        let socket = root.join("control.sock");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let steps = [
+            gated(&root, &gate, "sim-0", "lic", 1),
+            gated(&root, &gate, "sim-1", "lic", 1),
+            gated(&root, &gate, "sim-2", "lic", 1),
+            gated(&root, &gate, "sim-3", "lic", 1),
+            gated(&root, &gate, "wide", "big", 2),
+        ];
+        let jobs = [JobSteps {
+            label: "j",
+            steps: &steps,
+        }];
+        let mut limits = pool(2);
+        limits.pools.insert("big".to_owned(), 2);
+        let ceilings = crate::settings::Ceilings {
+            jobs_max: Some(6),
+            pools: [("big".to_owned(), 4)].into(),
+        };
+        let control = Control::bind(&socket, ceilings).unwrap();
+        // Before the run starts, there is nothing to show or change.
+        let (code, _) = crate::control::request(&socket, "GET", "/v1/status", None).unwrap();
+        assert_eq!(code, 503);
+
+        // Opened however the test ends, so a failure doesn't leave the
+        // steps waiting for ever.
+        struct Gate<'g>(&'g Path);
+        impl Drop for Gate<'_> {
+            fn drop(&mut self) {
+                let _ = fs::write(self.0, "");
+            }
+        }
+        thread::scope(|scope| {
+            let _gate = Gate(&gate);
+            let ran = scope.spawn(|| {
+                let ui = Ui::new(&root);
+                run_steered(
+                    &ui,
+                    &jobs,
+                    &limits,
+                    Some(&cache),
+                    Some(&control),
+                    &mut |_, _| {},
+                )
+            });
+            // Two of the four hold the pool, and two wait for it.
+            let status = status_until(&socket, |s| {
+                s["pools"]["lic"]["in_use"] == 2 && s["pools"]["lic"]["waiting"] == 2
+            });
+            counts_add_up(&status);
+            assert_eq!(status["schema"], "dv/control-status/1");
+            assert_eq!(status["state"], "running");
+            assert_eq!(status["generation"], 0);
+            assert_eq!(status["steps"]["total"], 5);
+            assert_eq!(status["limits"]["jobs.max"], 8);
+            let lic = &status["pools"]["lic"];
+            assert_eq!(
+                (&lic["size"], &lic["remaining"], &lic["min"]),
+                (&2.into(), &4.into(), &1.into())
+            );
+            assert_eq!(status["pools"]["big"]["min"], 2);
+            // `threads` has no size here, and every step takes one.
+            assert_eq!(status["pools"]["threads"]["size"], serde_json::Value::Null);
+
+            // Events from here on: the status first.
+            let events = scope.spawn(|| {
+                let mut out = Vec::new();
+                crate::control::follow_events(&socket, &mut out).unwrap();
+                String::from_utf8(out).unwrap()
+            });
+            status_until(&socket, |_| true);
+
+            // A change that can't be made in full is not made at all.
+            let (code, body) = put(&socket, serde_json::json!({"pools.lic": 1, "pools.big": 1}));
+            assert_eq!(code, 409, "{body}");
+            assert_eq!(
+                (&body["key"], &body["min"]),
+                (&"pools.big".into(), &2.into())
+            );
+            let (code, body) = put(&socket, serde_json::json!({"pools.lic": 1, "nope": 1}));
+            assert_eq!(code, 400, "{body}");
+            assert_eq!(body["key"], "nope");
+            for bad in [
+                serde_json::json!({"pools.disk": "1G"}),
+                serde_json::json!({"pools.lic": 0}),
+                serde_json::json!({"jobs.max": -1}),
+                serde_json::json!({}),
+                serde_json::json!([1]),
+            ] {
+                assert_eq!(put(&socket, bad.clone()).0, 400, "{bad}");
+            }
+            assert_eq!(status_until(&socket, |_| true)["generation"], 0);
+
+            // Shrunk below what is in use: the running steps go on, and
+            // the change shows at once.
+            let (code, body) = put(
+                &socket,
+                serde_json::json!({"pools.lic": 1, "pools.big": "unlimited", "jobs.max": 99}),
+            );
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(body["generation"], 1);
+            // Clamped to the site's limits.
+            assert_eq!(
+                body["applied"],
+                serde_json::json!({"pools.lic": 1, "pools.big": 4, "jobs.max": 6})
+            );
+            let status = status_until(&socket, |_| true);
+            assert_eq!(status["generation"], 1);
+            assert_eq!(status["limits"]["jobs.max"], 6);
+            let lic = &status["pools"]["lic"];
+            assert_eq!((&lic["size"], &lic["in_use"]), (&1.into(), &2.into()));
+
+            // A bare request is answered with its length, and closed.
+            let mut stream = UnixStream::connect(&socket).unwrap();
+            stream
+                .write_all(
+                    b"GET /v1/status HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            let mut answer = Vec::new();
+            stream.read_to_end(&mut answer).unwrap();
+            let answer = String::from_utf8(answer).unwrap();
+            let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Content-Length: "))
+                .unwrap();
+            assert_eq!(length.parse::<usize>().unwrap(), body.len());
+            assert!(head.contains("Connection: close"), "{head}");
+            for (request, code) in [
+                ("POST /v1/limits HTTP/1.1\r\n\r\n", "405"),
+                ("GET /v2/status HTTP/1.1\r\n\r\n", "404"),
+                ("PUT /v1/limits HTTP/1.1\r\n\r\n", "411"),
+            ] {
+                let mut stream = UnixStream::connect(&socket).unwrap();
+                stream.write_all(request.as_bytes()).unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(stream)
+                    .read_line(&mut line)
+                    .unwrap();
+                assert!(
+                    line.starts_with(&format!("HTTP/1.1 {code} ")),
+                    "{request}: {line}"
+                );
+            }
+
+            // Let them go: with one licence, the two left run one by one.
+            fs::write(&gate, "").unwrap();
+            let ran = ran.join().unwrap();
+            assert!(ran.jobs[0].iter().all(|r| r.outcome == Outcome::Passed));
+            let status = status_until(&socket, |s| s["state"] == "ended");
+            counts_add_up(&status);
+            assert_eq!(status["steps"]["passed"], 5);
+            let lic = &status["pools"]["lic"];
+            assert_eq!(
+                (
+                    &lic["in_use"],
+                    &lic["waiting"],
+                    &lic["remaining"],
+                    &lic["min"]
+                ),
+                (&0.into(), &0.into(), &0.into(), &0.into())
+            );
+            assert_eq!(put(&socket, serde_json::json!({"pools.lic": 2})).0, 503);
+
+            let events = events.join().unwrap();
+            let events: Vec<serde_json::Value> = events
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            assert_eq!(events[0]["event"], "status");
+            assert_eq!(events.last().unwrap()["event"], "ended");
+            let limits: Vec<_> = events.iter().filter(|e| e["event"] == "limits").collect();
+            assert_eq!(limits.len(), 1);
+            assert_eq!(limits[0]["generation"], 1);
+            assert_eq!(limits[0]["pools"]["lic"]["size"], 1);
+            let passed = events
+                .iter()
+                .filter(|e| e["event"] == "step" && e["phase"] == "passed")
+                .count();
+            assert_eq!(passed, 5);
+            // After the shrink, no more than one step started from the
+            // pool at a time: the two that waited ran one after the other.
+            let waited: Vec<_> = ["sim-0", "sim-1", "sim-2", "sim-3"]
+                .iter()
+                .map(|s| ran.jobs[0].iter().find(|r| r.name == *s).unwrap())
+                .map(|r| r.timing.clone().unwrap())
+                .filter(|t| t.waited > Duration::ZERO)
+                .collect();
+            assert_eq!(waited.len(), 2);
+            let (a, b) = (&waited[0], &waited[1]);
+            assert!(a.ended <= b.started || b.ended <= a.started);
+        });
+        drop(control);
+        assert!(!socket.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_control_socket_replaces_only_a_stale_one() {
+        let root = tmp("control-stale");
+        fs::create_dir_all(&root).unwrap();
+        let socket = root.join("s");
+        // Left by a run that died: nothing listens.
+        drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        let control = Control::bind(&socket, Default::default()).unwrap();
+        // One that answers is another run's.
+        let e = Control::bind(&socket, Default::default()).err().unwrap();
+        assert!(format!("{e:#}").contains("another process"), "{e:#}");
+        drop(control);
+        fs::write(&socket, "").unwrap();
+        let e = Control::bind(&socket, Default::default()).err().unwrap();
+        assert!(format!("{e:#}").contains("is not a socket"), "{e:#}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_step_fits_a_pool_smaller_than_it_asks_for() {
+        let root = tmp("fits");
+        let mut limits = pool(8);
+        limits.pools.insert(THREADS.to_owned(), 8);
+        // Fixed needs fit only as large a pool.
+        let fixed = licensed(&root, "j", "sim", 3);
+        assert_eq!(limits.fits(&fixed)["lic"], 3);
+        // A step that takes every thread runs with one.
+        let all = Step::exec("build", root.join("b"), sh("true").threads(Threads::All));
+        assert_eq!(limits.needs(&all)[THREADS], 8);
+        assert_eq!(limits.fits(&all)[THREADS], 1);
+        fs::remove_dir_all(root).ok();
     }
 }
 

@@ -27,6 +27,7 @@ This page lists every command and option, what each command exits with, and what
 | `doris settings`                        | Lists every setting, its value and where it came from (see [Settings](../running/settings.md))                                                                                 |
 | `doris resources FLOW [DESIGN...]`      | Says what each step should hold from the resource pools, from the measurement store (see [Suggested resources](../running/index.md#suggested-resources))                       |
 | `doris measurements import FILE...`     | Copies measurement files, or each in a directory, into the [store](../running/index.md#the-measurement-store)                                                                  |
+| `doris control status\|set\|events`     | Reads a run's status, changes its limits or follows its events, over its [control socket](../running/control.md)                                                               |
 | `doris --version`, `doris help COMMAND` | The version, and a command's options                                                                                                                                           |
 
 `FLOW` is `testrig` or `lint`. The flows are a fixed list in doris. `plan`, `run` and `clean` take designs, job IDs and filters, and can leave the flow out (see [Choosing jobs](#choosing-jobs)).
@@ -37,7 +38,7 @@ doris walks up from the current directory to the first `project.hjson` whose `sc
 
 A repo with no doris config, but another tool's, can be run from a project made from those: `--compat dvsim` does this for OpenTitan's dvsim lint configs. See [Repos without doris config](../compat.md).
 
-The `doris gc` commands, `doris settings` and `doris report view` need no repo. The cache is per user, so they work from any directory. Inside a repo they also read its checkout settings. Outside one, `doris report view` serves the runs of every repo in the cache.
+The `doris gc` commands, `doris settings`, `doris control` and `doris report view` need no repo. The cache is per user, so they work from any directory. Inside a repo they also read its checkout settings. Outside one, `doris report view` serves the runs of every repo in the cache.
 
 Everything a run writes goes under `scratch/doris/` in the repo root, and nowhere else in the repo. The directory can't be changed.
 
@@ -223,6 +224,7 @@ Settings come from layered settings files, then `--settings FILE`, `-j` and `--s
 | `dirs.work_max_age`                             | How long a working directory that was kept whole is kept                                                                        |
 | `tools.NAME.path`                               | Where a tool that is not on `PATH` is, for its own commands                                                                     |
 | `plugins.path`                                  | Directories of tool plugins beside the built-in ones, as `DIR[:DIR...]`                                                         |
+| `control.socket`                                | Where `doris run` serves a [control socket](../running/control.md) for its status and limits                                    |
 | `gc.*`                                          | What a [collection](../running/gc.md#what-a-collection-does) keeps, and whether a run collects                                  |
 
 ## `doris check`
