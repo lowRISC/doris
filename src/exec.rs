@@ -25,7 +25,7 @@ use crate::clean::{self, Clean, Kind};
 use crate::enforce::{Enforce, Measure, Measured, PartMeasured, Quota, Slice};
 use crate::status::Phase;
 use crate::step::{
-    Action, Arg, HostEnv, Invocation, Judging, Outcome, Parse, Pattern, Precheck, Ready,
+    Action, Arg, HostEnv, Invocation, Judging, Outcome, Parse, Pattern, Precheck, Progress, Ready,
     STOP_TIMEOUT, Service, Stage, Step, StopRule,
 };
 use crate::tools::ToolEnv;
@@ -1001,7 +1001,7 @@ struct Shown<'a> {
     interrupted: bool,
     /// What each running step with a [`Step::progress`] last said, by node,
     /// and when it was asked, from the start of the run.
-    progress: HashMap<usize, (Duration, Option<String>)>,
+    progress: HashMap<usize, (Duration, Option<Progress>)>,
 }
 
 impl Shown<'_> {
@@ -1023,7 +1023,7 @@ impl Shown<'_> {
         label: &str,
         track: &Track,
         elapsed: Duration,
-    ) -> Option<&str> {
+    ) -> Option<&Progress> {
         let ask = node.step.progress.as_ref()?;
         // Only a step that is being run, not one being looked up in the
         // cache, has written anything of this run.
@@ -1035,16 +1035,14 @@ impl Shown<'_> {
         if elapsed.saturating_sub(*asked) >= Self::ASK_EVERY {
             *asked = elapsed;
             let now = ask(&node.step.dir);
-            if !ui.live() && now.is_some() && now != *said {
-                ui.progress(&format!(
-                    "[       ] {label}: {}: {}",
-                    node.step.name,
-                    now.as_deref().unwrap_or_default()
-                ));
+            let text = |p: &Option<Progress>| p.as_ref().map(|p| p.text.clone());
+            if let Some(line) = text(&now).filter(|t| !ui.live() && Some(t) != text(said).as_ref())
+            {
+                ui.progress(&format!("[       ] {label}: {}: {line}", node.step.name));
             }
             *said = now;
         }
-        said.as_deref()
+        said.as_ref()
     }
 
     fn update(
@@ -1082,17 +1080,17 @@ impl Shown<'_> {
                 },
             };
             let label = jobs[node.job].label;
-            let job = match phase {
+            let (job, done) = match phase {
                 Phase::Running => match self.progress(i, node, label, &track[i], elapsed) {
-                    Some(said) => format!("{label} ({said})"),
-                    None => label.to_owned(),
+                    Some(said) => (format!("{label} ({})", said.text), said.done),
+                    None => (label.to_owned(), None),
                 },
                 _ => {
                     self.progress.remove(&i);
-                    label.to_owned()
+                    (label.to_owned(), None)
                 }
             };
-            board.add(&node.step.name, phase, &job);
+            board.add(&node.step.name, phase, &job, done);
         }
         if ui.live() {
             ui.status(board.render(elapsed, ui.width(), ui));
@@ -2913,7 +2911,10 @@ mod run_tests {
                 let text = fs::read_to_string(dir.join("stdout.log")).ok()?;
                 let last = text.lines().last()?.to_owned();
                 log.lock().unwrap().push(last.clone());
-                Some(last)
+                Some(Progress {
+                    text: last,
+                    done: None,
+                })
             }));
         let reports = run_all(&root, &[step]);
         assert_eq!(reports[0].outcome, Outcome::Passed);

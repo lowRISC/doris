@@ -19,7 +19,8 @@ use crate::exec::StepReport;
 use crate::flows::{self, Bindings, Role, StepResult, step_results};
 use crate::repo::{Design, Repo};
 use crate::step::{
-    Arg, ExitCodes, Invocation, Outcome, Pattern, Precheck, STDOUT, Service, Stage, Step, Threads,
+    Arg, ExitCodes, Invocation, Outcome, Pattern, Precheck, Progress, STDOUT, Service, Stage, Step,
+    Threads,
 };
 use crate::tools::{
     self, Capability, Coverage, CoverageReport, CoverageReporter, CoverageScope, Isa, ModelBuild,
@@ -605,14 +606,15 @@ fn plan_job(
         }
     }
     run_step.timeout = cfg.timeout;
-    // While it runs, the groups or traces QCVEngine has got through.
-    let noun = match mode {
-        Mode::Generate => "groups",
-        Mode::Replay => "traces",
+    // While it runs, the groups or traces QCVEngine has got through, out of
+    // how many it will run if that can be told.
+    let (noun, total) = match mode {
+        Mode::Generate => ("groups", engine_groups(&cfg.engine.source, &cfg.tests)),
+        Mode::Replay => ("traces", cfg.replay.as_deref().and_then(count_traces)),
     };
     run_step = run_step.progress(Arc::new(move |dir: &Path| {
         let log = fs::read(dir.join("stdout.log")).ok()?;
-        engine_progress(&String::from_utf8_lossy(&log), noun)
+        engine_progress(&String::from_utf8_lossy(&log), noun, total)
     }));
     // Any exit code completes, as long as the summary was written: QCVEngine
     // exits with its failure count, but a crash can exit 1 too.
@@ -820,11 +822,70 @@ fn first_number(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// The number of test groups QCVEngine will go through in generate mode:
+/// those in its source's `allTests` list whose names `tests.include` and
+/// `tests.exclude` let through, as QCVEngine matches them. Each is run, or
+/// skipped for the architecture, in that order. `None` if the list can't be
+/// read, as from a QCVEngine laid out differently, or a regex is one this
+/// crate reads differently.
+fn engine_groups(source: &Path, tests: &Tests) -> Option<usize> {
+    let main = fs::read_to_string(source.join("src/QuickCheckVEngine/Main.hs")).ok()?;
+    let names = all_tests(&main)?;
+    let regex = |re: &Option<String>| re.as_deref().map(regex::Regex::new).transpose().ok();
+    let (include, exclude) = (regex(&tests.include)?, regex(&tests.exclude)?);
+    let picked = names.iter().filter(|name| {
+        include.as_ref().is_none_or(|re| re.is_match(name))
+            && !exclude.as_ref().is_some_and(|re| re.is_match(name))
+    });
+    Some(picked.count())
+}
+
+/// The test group names in QCVEngine's `allTests` list, in order: the
+/// first string of each entry, one entry to a line.
+fn all_tests(main: &str) -> Option<Vec<String>> {
+    let mut lines = main.lines().skip_while(|l| !l.starts_with("allTests = ["));
+    lines.next()?;
+    let mut names = Vec::new();
+    for line in lines {
+        let line = line.trim_start();
+        if line.starts_with(']') {
+            return (!names.is_empty()).then_some(names);
+        }
+        let Some(entry) = line
+            .strip_prefix(',')
+            .unwrap_or(line)
+            .trim_start()
+            .strip_prefix("(\"")
+        else {
+            continue;
+        };
+        names.push(entry.split('"').next()?.to_owned());
+    }
+    // A list with no end is not one that was understood.
+    None
+}
+
+/// The traces QCVEngine replays from `dir`: the `.S` files under it.
+fn count_traces(dir: &Path) -> Option<usize> {
+    let mut count = 0;
+    for entry in fs::read_dir(dir).ok()? {
+        let path = entry.ok()?.path();
+        if path.is_dir() {
+            count += count_traces(&path)?;
+        } else if path.extension().is_some_and(|e| e == "S") {
+            count += 1;
+        }
+    }
+    Some(count)
+}
+
 /// How far QCVEngine has got, from its output so far: `groups: 9 passed, 1
-/// failed, 7 skipped`. `None` before the first group or trace has a verdict.
-/// QCVEngine writes a group's heading only with its verdict, so which group
-/// it is on can't be told.
-fn engine_progress(log: &str, noun: &str) -> Option<String> {
+/// failed, 7 skipped; 17 of 42 (40%)`, with the share done if `total`, the
+/// groups or traces it will go through, is known. `None` before the first
+/// verdict when the total is not known. QCVEngine's heading for a group
+/// reaches its log only with the verdict, so which group it is on can't be
+/// told.
+fn engine_progress(log: &str, noun: &str, total: Option<usize>) -> Option<Progress> {
     let mut tests = parse_engine_log(log);
     tests.retain(|t| t.outcome != "not finished");
     // In the same order whatever comes first, so the line reads the same
@@ -839,11 +900,24 @@ fn engine_progress(log: &str, noun: &str) -> Option<String> {
             _ => counts.push((&t.outcome, 1)),
         }
     }
-    if counts.is_empty() {
-        return None;
-    }
+    // A total the log has gone past was worked out wrong, so is not used.
+    let total = total.filter(|&n| n > 0 && n >= tests.len());
     let said: Vec<String> = counts.iter().map(|(o, n)| format!("{n} {o}")).collect();
-    Some(format!("{noun}: {}", said.join(", ")))
+    let mut text = match (said.is_empty(), total) {
+        (true, None) => return None,
+        (true, Some(_)) => format!("{noun}:"),
+        (false, _) => format!("{noun}: {}", said.join(", ")),
+    };
+    let done = total.map(|n| tests.len() as f64 / n as f64);
+    if let (Some(n), Some(done)) = (total, done) {
+        let sep = if said.is_empty() { " " } else { "; " };
+        text.push_str(&format!(
+            "{sep}{} of {n} ({}%)",
+            tests.len(),
+            (done * 100.0) as u32
+        ));
+    }
+    Some(Progress { text, done })
 }
 
 /// What QCVEngine's output says about each test group or replayed trace.
@@ -1239,22 +1313,89 @@ mod tests {
 
     #[test]
     fn says_how_far_the_engine_has_got() {
+        let text = |log: &str, noun: &str, total| engine_progress(log, noun, total).map(|p| p.text);
         let log = "connecting to implementation-A ...\narith -- Arithmetic Verification:\n";
-        assert_eq!(engine_progress(log, "groups"), None);
+        assert_eq!(text(log, "groups", None), None);
+        assert_eq!(
+            text(log, "groups", Some(8)).as_deref(),
+            Some("groups: 0 of 8 (0%)")
+        );
         let log = "arith -- Arithmetic Verification:\n+++ OK, passed 10 tests.\n\
                    Warning: skipping tsc since architecture requirements not met\n\
                    mem -- Memory Verification:\n*** Failed! Falsified (after 3 tests):\n\
                    control -- Control Flow Verification:\n+++ OK, passed 10 tests.\n";
         assert_eq!(
-            engine_progress(log, "groups").as_deref(),
+            text(log, "groups", None).as_deref(),
             Some("groups: 2 passed, 1 failed, 1 skipped")
+        );
+        let progress = engine_progress(log, "groups", Some(8)).unwrap();
+        assert_eq!(
+            progress.text,
+            "groups: 2 passed, 1 failed, 1 skipped; 4 of 8 (50%)"
+        );
+        assert_eq!(progress.done, Some(0.5));
+        // A total the log has gone past is not believed.
+        let progress = engine_progress(log, "groups", Some(3)).unwrap();
+        assert_eq!(
+            (progress.text.contains(" of "), progress.done),
+            (false, None)
         );
         // A line still being written is not read as a verdict.
         let log = "Reading trace from /t/a.S\nNo Failure.\nReading trace from /t/b.S\nNo Fai";
         assert_eq!(
-            engine_progress(log, "traces").as_deref(),
-            Some("traces: 1 passed")
+            text(log, "traces", Some(2)).as_deref(),
+            Some("traces: 1 passed; 1 of 2 (50%)")
         );
+    }
+
+    #[test]
+    fn counts_the_groups_qcvengine_will_go_through() {
+        let main = r#"
+allTests :: [(String, String, ArchDesc -> Bool, T.Template)]
+allTests = [
+             ("arith",      "Arithmetic Verification",  const True, T.repeatTillEnd gen_rv32_i_arithmetic)
+           -- A comment between entries.
+           , ("arith64",    "RV64 Arithmetic",          has_xlen_64, T.repeatTillEnd gen_rv64_i_arithmetic)
+           , ("mem",        "Memory Verification",      const True, T.repeatTillEnd gen_rv32_i_memory)
+           , ("unstructured", "Unstructured",           const True, T.repeatTillEnd gen_unstructured)
+           ]
+  where andPs = foldl (\k p x -> p x && k x) (const True)
+"#;
+        assert_eq!(
+            all_tests(main).unwrap(),
+            ["arith", "arith64", "mem", "unstructured"]
+        );
+        assert_eq!(all_tests("main = pure ()\n"), None);
+
+        let root = std::env::temp_dir().join(format!("doris-qcv-{}", std::process::id()));
+        let src = root.join("src/QuickCheckVEngine");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("Main.hs"), main).unwrap();
+        let tests = |include: Option<&str>, exclude: Option<&str>| Tests {
+            include: include.map(str::to_owned),
+            exclude: exclude.map(str::to_owned),
+            ..serde_json::from_str("{}").unwrap()
+        };
+        // Matched anywhere in the name, as QCVEngine's `=~` does.
+        assert_eq!(engine_groups(&root, &tests(None, None)), Some(4));
+        assert_eq!(
+            engine_groups(&root, &tests(None, Some("unstructured"))),
+            Some(3)
+        );
+        assert_eq!(engine_groups(&root, &tests(Some("arith"), None)), Some(2));
+        assert_eq!(engine_groups(&root, &tests(Some("("), None)), None);
+        assert_eq!(
+            engine_groups(&root.join("missing"), &tests(None, None)),
+            None
+        );
+
+        let traces = root.join("traces");
+        fs::create_dir_all(traces.join("more")).unwrap();
+        for file in ["a.S", "notes.txt", "more/b.S"] {
+            fs::write(traces.join(file), "").unwrap();
+        }
+        assert_eq!(count_traces(&traces), Some(2));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

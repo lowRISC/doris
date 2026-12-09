@@ -129,7 +129,11 @@ engine/bin/QCVEngine -a <reference port> -b <dut port> -r <arch> -v 1 \
 
 ## Progress
 
-While the step runs, doris reads `run/stdout.log` about once a second and shows how far QCVEngine has got: the groups that have a verdict, counted by verdict, such as `groups: 9 passed, 1 failed, 7 skipped`. In replay mode it counts traces. QCVEngine prints a group's heading only with its verdict, and does not say how many groups there are before it starts, so neither the group it is on nor a percentage can be shown. On a terminal this is beside the job in the [status table](../running/index.md#how-a-step-runs). Otherwise it is printed as a line each time it changes. It is read with the same rules as the test table in the result file, so the two agree.
+While the step runs, doris reads `run/stdout.log` about once a second and shows how far QCVEngine has got: the groups that have a verdict, counted by verdict, and how many that is of the groups it will go through, such as `groups: 9 passed, 1 failed, 7 skipped; 17 of 42 (40%)`. In replay mode it counts traces, out of the `.S` files under the `replay` directory. On a terminal this is beside the job in the [status table](../running/index.md#how-a-step-runs), and the share done fills the `run` row's bar. Otherwise it is printed as a line each time it changes. It is read with the same rules as the test table in the result file, so the two agree.
+
+QCVEngine does not say how many groups it will go through, so doris works it out when it plans the job. It reads the names in the `allTests` list of `src/QuickCheckVEngine/Main.hs` in `engine.source`, and keeps those `tests.include` and `tests.exclude` let through, matched anywhere in the name as QCVEngine matches them. Each of those is either run or skipped for the architecture, and both count. If that file is missing or laid out differently, or a regex is one this crate reads differently from QCVEngine, there is no total: the counts are shown, with no share done.
+
+The share counts groups, not time. A group that is skipped ends at once, so the share jumps over a run of `Warning: skipping` lines, and a run with many skipped groups is less far through than its share says. Nor can the group QCVEngine is on be shown: it prints each group's heading when the group starts, but its output reaches the log only when QuickCheck flushes it, after the verdict.
 
 ## What `passed` means
 

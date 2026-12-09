@@ -547,12 +547,21 @@ pub fn judge_by(f: fn(i32, &Path) -> Outcome) -> Judge {
 /// in-process, in the step's directory.
 pub type ParseFn = Arc<dyn Fn(&Path) -> Result<serde_json::Value> + Send + Sync>;
 
-/// What a running step has done so far, in a few words, read from its
-/// directory: the tests a tool has got through, as its log says. `None` if
-/// there is nothing to say yet. It is called about once a second while the
-/// step runs, so it must be quick, and it must cope with a file that is
-/// half written.
-pub type ProgressFn = Arc<dyn Fn(&Path) -> Option<String> + Send + Sync>;
+/// What a running step has done so far, read from its directory: the tests
+/// a tool has got through, as its log says. `None` if there is nothing to
+/// say yet. It is called about once a second while the step runs, so it
+/// must be quick, and it must cope with a file that is half written.
+pub type ProgressFn = Arc<dyn Fn(&Path) -> Option<Progress> + Send + Sync>;
+
+/// How far a running step has got.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    /// In a few words, shown beside the step's job.
+    pub text: String,
+    /// The share of its work done, from 0 to 1, if the step knows how much
+    /// there is. It moves the step's bar in the status table.
+    pub done: Option<f64>,
+}
 
 /// A step's parse function, and the output it writes the results to.
 #[derive(Clone)]
