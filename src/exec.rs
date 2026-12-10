@@ -23,6 +23,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::cache::{Cache, OutputHash, Upstream};
 use crate::clean::{self, Clean, Kind};
 use crate::enforce::{Enforce, Measure, Measured, PartMeasured, Quota, Slice};
+use crate::settings::{LicenceWait, Licences};
 use crate::status::Phase;
 use crate::step::{
     Action, Arg, HostEnv, Invocation, Judging, Outcome, Parse, Pattern, Precheck, Ready,
@@ -103,6 +104,12 @@ pub struct Timing {
     /// The parts of a step that runs a command: the command, then each
     /// service. Empty for any other step.
     pub parts: Vec<Part>,
+    /// How many times its tool got no licence, the last time included
+    /// when it was not started again.
+    pub licence_waits: u32,
+    /// The time that took: its runs that got no licence, and the waits
+    /// before each next one. Not part of `waited`, nor of its own time.
+    pub licence_waited: Duration,
 }
 
 /// One part of a step, as resources are given and measured: its command
@@ -164,6 +171,8 @@ pub struct Limits {
     pub pin: bool,
     /// How steps are measured when nothing is enforced.
     pub measure: Measure,
+    /// How a step that gets no licence waits for one.
+    pub licences: Licences,
 }
 
 /// The space free for this user on the filesystem `dir` is on.
@@ -206,6 +215,7 @@ impl Limits {
             cgroup: None,
             pin: false,
             measure: Measure::Off,
+            licences: Licences::default(),
         }
     }
 
@@ -794,6 +804,14 @@ struct Track {
     holds: bool,
     /// The CPUs it is pinned to while it runs, with `resources.pin`.
     cpus: Vec<usize>,
+    /// How many times it got no licence, and when it first did.
+    licence_tries: u32,
+    licence_since: Option<Instant>,
+    /// When it may be started again, after it got no licence.
+    retry_at: Option<Instant>,
+    /// The time it spent getting no licence: running without getting one,
+    /// and waiting to try again.
+    licence_waited: Duration,
 }
 
 /// What holds a step back when a thread is free for it.
@@ -915,6 +933,23 @@ struct Node<'a> {
     all_threads: u64,
 }
 
+/// The steps `node` depends on, once they are done and cached, for its key.
+/// Owned, so the step's thread doesn't borrow the state.
+fn upstream_deps(node: &Node, state: &[State]) -> Option<Vec<Dep>> {
+    node.deps
+        .iter()
+        .zip(&node.step.deps)
+        .map(|(&d, name)| match &state[d] {
+            State::Done(done) => Some(Dep {
+                step: name.clone(),
+                key: done.key.clone()?,
+                outputs: done.outputs.clone()?,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// What a step's thread is to do.
 enum Work {
     /// Take the step from the cache, or find that it has to run.
@@ -939,6 +974,8 @@ fn step_report(node: &Node, state: &State, track: &Track) -> StepReport {
         },
         parts: parts(node.step, node.all_threads, done.measured.as_ref()),
         measured: done.measured,
+        licence_waits: track.licence_tries,
+        licence_waited: track.licence_waited,
     });
     StepReport {
         name: node.step.name.clone(),
@@ -1035,7 +1072,9 @@ impl Shown<'_> {
                 State::Done(done) => match done.outcome {
                     Outcome::Passed => Phase::Passed,
                     Outcome::Failed(_) => Phase::Failed,
-                    Outcome::StepError(_) | Outcome::SetupError(_) => Phase::Error,
+                    Outcome::StepError(_) | Outcome::SetupError(_) | Outcome::NoLicence(_) => {
+                        Phase::Error
+                    }
                     Outcome::Skipped => Phase::Skipped,
                 },
             };
@@ -1177,14 +1216,15 @@ pub fn run(
                 },
                 _ => false,
             };
+            let now = Instant::now();
+            // A step that got no licence is ready again once its wait is up.
             let ready: Vec<usize> = (0..n)
                 .filter(|&i| match state[i] {
                     State::Pending => nodes[i].deps.iter().all(|d| settled(i, d)),
-                    State::Parked(_) => true,
+                    State::Parked(_) => track[i].retry_at.is_none_or(|at| at <= now),
                     _ => false,
                 })
                 .collect();
-            let now = Instant::now();
             // The pools a step earlier in the order is waiting for. A later
             // step doesn't take from them, or a step that needs a lot, such
             // as every thread, would wait for as long as smaller ones kept
@@ -1254,21 +1294,7 @@ pub fn run(
                         Work::Run(parked)
                     }
                     _ => {
-                        // Owned, so the step's thread doesn't borrow the
-                        // state.
-                        let upstream: Option<Vec<Dep>> = node
-                            .deps
-                            .iter()
-                            .zip(&step.deps)
-                            .map(|(&d, name)| match &state[d] {
-                                State::Done(done) => Some(Dep {
-                                    step: name.clone(),
-                                    key: done.key.clone()?,
-                                    outputs: done.outputs.clone()?,
-                                }),
-                                _ => None,
-                            })
-                            .collect();
+                        let upstream = upstream_deps(node, &state);
                         if !std::mem::replace(&mut track[i].announced, true) {
                             ui.progress(&format!("[ start ] {label}: {}", step.name));
                         }
@@ -1295,6 +1321,7 @@ pub fn run(
                     cgroups,
                     cgroup: limits.cgroup.as_deref(),
                     cpus: track[i].cpus.clone(),
+                    wait: limits.licences.wait,
                 };
                 let holds = nodes[i].needs.clone();
                 let note = Note {
@@ -1323,7 +1350,23 @@ pub fn run(
                 });
             }
             shown.update(jobs, &nodes, &state, &track, t0.elapsed(), false);
+            // The soonest a step that got no licence may start again.
+            let next_retry = (0..n)
+                .filter(|&i| matches!(state[i], State::Parked(_)))
+                .filter_map(|i| track[i].retry_at)
+                .min();
             if running == 0 {
+                // Nothing is running, but a step waits to try for a licence
+                // again: wait with it.
+                if let Some(at) = next_retry {
+                    while Instant::now() < at && !interrupted() {
+                        thread::sleep(POLL.min(at.saturating_duration_since(Instant::now())));
+                        if ui.live() {
+                            shown.update(jobs, &nodes, &state, &track, t0.elapsed(), false);
+                        }
+                    }
+                    continue;
+                }
                 // Nothing is running, so nothing is held: a step that is
                 // still parked needs more of a pool than the pool has.
                 let mut stuck = false;
@@ -1347,16 +1390,29 @@ pub fn run(
                 }
                 break;
             }
-            // While nothing ends, the table's clock still moves on.
-            let (i, found, took, looked) = loop {
-                match rx.recv_timeout(Duration::from_secs(1)) {
-                    Ok(ended) => break ended,
+            // While nothing ends, the table's clock still moves on, and a
+            // step whose wait for a licence is up is started.
+            let ended = loop {
+                let tick = next_retry.map_or(Duration::from_secs(1), |at| {
+                    at.saturating_duration_since(Instant::now())
+                        .min(Duration::from_secs(1))
+                });
+                match rx.recv_timeout(tick) {
+                    Ok(ended) => break Some(ended),
+                    Err(mpsc::RecvTimeoutError::Timeout)
+                        if next_retry.is_some_and(|at| Instant::now() >= at) =>
+                    {
+                        break None;
+                    }
                     Err(mpsc::RecvTimeoutError::Timeout) if ui.live() => {
                         shown.update(jobs, &nodes, &state, &track, t0.elapsed(), true);
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                     Err(mpsc::RecvTimeoutError::Disconnected) => panic!("step thread vanished"),
                 }
+            };
+            let Some((i, found, took, looked)) = ended else {
+                continue;
             };
             running -= 1;
             track[i].busy += took;
@@ -1383,6 +1439,25 @@ pub fn run(
                             if matches!(s, State::Parked(p) if p.key.as_ref() == Some(key)) {
                                 *s = State::Pending;
                             }
+                        }
+                    }
+                    if let Outcome::NoLicence(message) = &done.outcome {
+                        let label = jobs[nodes[i].job].label;
+                        match no_licence_wait(&limits.licences, &mut track[i], took) {
+                            Some(wait) => {
+                                ui.progress(&format!(
+                                    "[ wait  ] {label}: {}: {message}; trying again in {}",
+                                    nodes[i].step.name,
+                                    humantime::format_duration(wait)
+                                ));
+                                let upstream = upstream_deps(&nodes[i], &state);
+                                state[i] = State::Parked(Parked {
+                                    key: done.key.clone(),
+                                    upstream,
+                                });
+                                continue;
+                            }
+                            None => give_up_on_licence(&mut done, &limits.licences, &track[i]),
                         }
                     }
                     done.elapsed = track[i].busy;
@@ -1423,12 +1498,62 @@ pub fn run(
     }
 }
 
+/// Note that a step got no licence on a run that took `took`, and say how
+/// long it waits before it is started again, or `None` if it is not to be:
+/// the tool waits for licences itself, or nobody does, or it has gone
+/// without one for `licences.timeout`.
+fn no_licence_wait(licences: &Licences, track: &mut Track, took: Duration) -> Option<Duration> {
+    let now = Instant::now();
+    track.licence_tries += 1;
+    let since = *track.licence_since.get_or_insert(now - took);
+    // The run that got no licence is not the step's own time.
+    track.busy = track.busy.saturating_sub(took);
+    track.licence_waited += took;
+    let timed_out = licences.timeout.is_some_and(|max| now - since >= max);
+    if licences.wait != LicenceWait::Doris || timed_out {
+        return None;
+    }
+    let wait = licences.backoff(track.licence_tries);
+    track.retry_at = Some(now + wait);
+    // It can't start before then; from then on, a wait is for a pool or a
+    // slot, as for any step.
+    track.licence_waited += wait;
+    Some(wait)
+}
+
+/// Make a step that got no licence, and is not to be started again, a
+/// setup error: it never ran, so it says nothing of the design.
+fn give_up_on_licence(done: &mut Done, licences: &Licences, track: &Track) {
+    let settle = |o: &mut Outcome, message: String| {
+        if let Outcome::NoLicence(_) = o {
+            *o = Outcome::SetupError(message);
+        }
+    };
+    let message = done.outcome.message().unwrap_or_default().to_owned();
+    let message = match (licences.wait, track.licence_since) {
+        (LicenceWait::Doris, Some(since)) => {
+            let secs = Duration::from_secs(since.elapsed().as_secs());
+            format!(
+                "{message}; gave up after {} without one, over {} tries (licences.timeout)",
+                humantime::format_duration(secs),
+                track.licence_tries
+            )
+        }
+        _ => message,
+    };
+    settle(&mut done.outcome, message);
+    for child in &mut done.children {
+        let message = child.outcome.message().unwrap_or_default().to_owned();
+        settle(&mut child.outcome, message);
+    }
+}
+
 fn short(o: &Outcome) -> &'static str {
     match o {
         Outcome::Passed => "pass",
         Outcome::Failed(_) => "FAIL",
         Outcome::StepError(_) => "ERROR",
-        Outcome::SetupError(_) => "SETUP",
+        Outcome::SetupError(_) | Outcome::NoLicence(_) => "SETUP",
         Outcome::Skipped => "skip",
     }
 }
@@ -1524,6 +1649,8 @@ struct Opts<'a> {
     cgroup: Option<&'a Path>,
     /// The CPUs the step is pinned to, if any.
     cpus: Vec<usize>,
+    /// Who waits for a licence that is not free.
+    wait: LicenceWait,
 }
 
 /// What starting a step's processes needs besides the step.
@@ -1538,6 +1665,9 @@ struct Ctx<'a> {
     quota: Option<&'a Quota>,
     /// The CPUs its processes are pinned to, if any.
     cpus: &'a [usize],
+    /// Who waits for a licence that is not free: whether a tool's own
+    /// queueing arguments are added to its commands, or taken out.
+    wait: LicenceWait,
 }
 
 /// Run a step that was not in the cache, and store what it produced under
@@ -1596,6 +1726,7 @@ fn execute(
         slice: slice.as_ref(),
         quota: quota.as_ref(),
         cpus: &opts.cpus,
+        wait: opts.wait,
     };
     if !opts.cpus.is_empty() {
         note.say(&format!(
@@ -1706,7 +1837,74 @@ fn fresh_dir(dir: &Path) -> Result<()> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
 }
 
+/// Run a step's command and services, and decide its outcome. One that did
+/// not pass because a tool got no licence, as the tool's licensing says,
+/// ends with [`Outcome::NoLicence`], whatever else it made of it.
 fn run_exec(
+    step: &Step,
+    inv: &Invocation,
+    ctx: Ctx,
+    usage: &mut Usage,
+    exit: &mut Option<i32>,
+) -> Outcome {
+    let outcome = run_parts(step, inv, ctx, usage, exit);
+    if outcome == Outcome::Passed {
+        return outcome;
+    }
+    match no_licence(step) {
+        Some(found) => {
+            *exit = None;
+            Outcome::NoLicence(found)
+        }
+        None => outcome,
+    }
+}
+
+/// The licensing of each tool an invocation runs that needs a licence.
+fn licensing(inv: &Invocation) -> impl Iterator<Item = &crate::tools::Licensing> {
+    inv.tools.iter().filter_map(|t| t.0.licensing())
+}
+
+/// What says a tool of `step` got no licence, if anything does: the first
+/// line one of its patterns matches, in the output of the part of the step
+/// that ran it or a log the tool names, and the file.
+fn no_licence(step: &Step) -> Option<String> {
+    for (svc, inv) in step.parts() {
+        let cwd = inv.cwd.as_deref().unwrap_or(&step.dir);
+        let output = match svc {
+            None => vec![step.stdout(), step.stderr()],
+            Some(name) => step
+                .services
+                .iter()
+                .filter(|s| s.name == name)
+                .map(|s| s.log(&step.dir))
+                .collect(),
+        };
+        for lic in licensing(inv) {
+            let logs = lic.logs.iter().map(|l| cwd.join(l));
+            for path in output.iter().cloned().chain(logs) {
+                let Ok(bytes) = fs::read(&path) else { continue };
+                let text = String::from_utf8_lossy(&bytes);
+                for re in &lic.no_licence {
+                    if let Some(m) = re.find(&text) {
+                        let start = text[..m.start()].rfind('\n').map_or(0, |i| i + 1);
+                        let end = text[m.end()..]
+                            .find('\n')
+                            .map_or(text.len(), |i| m.end() + i);
+                        return Some(format!(
+                            "no licence free: {}; see {}",
+                            text[start..end].trim(),
+                            path.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_parts(
     step: &Step,
     inv: &Invocation,
     ctx: Ctx,
@@ -2041,6 +2239,11 @@ fn run_unit(
                 }
                 Outcome::SetupError(m) => {
                     failure.get_or_insert(Outcome::SetupError(format!("child `{name}`: {m}")));
+                }
+                // The unit waits for the licence: its journal keeps the
+                // children that are done, so it starts again at this one.
+                Outcome::NoLicence(m) => {
+                    failure.get_or_insert(Outcome::NoLicence(format!("child `{name}`: {m}")));
                 }
                 other => {
                     failure.get_or_insert(Outcome::StepError(format!(
@@ -2377,8 +2580,17 @@ fn spawn(
     };
     crate::enforce::pin(&mut cmd, ctx.cpus);
     let threads = inv.granted(ctx.all_threads);
+    // A licensed tool waits in the licence server's queue only if the site
+    // says the tool is to wait, whoever gave the arguments that make it.
+    let queue: Vec<&String> = licensing(inv).flat_map(|l| &l.queue_args).collect();
     for a in &inv.args {
-        cmd.arg(a.resolve(ports, threads)?);
+        let a = a.resolve(ports, threads)?;
+        if !queue.iter().any(|q| a == q.as_str()) {
+            cmd.arg(a);
+        }
+    }
+    if ctx.wait == LicenceWait::Tool {
+        cmd.args(queue);
     }
     // The command gets the whole host environment, as a tool run by hand
     // would, with the invocation's own variables on top.
@@ -3450,6 +3662,7 @@ mod run_tests {
             cgroup: None,
             pin: false,
             measure: Measure::Off,
+            licences: Licences::default(),
         }
     }
 
@@ -3697,6 +3910,7 @@ mod run_tests {
             cgroup: None,
             pin: false,
             measure: Measure::Off,
+            licences: Licences::default(),
         };
         let reports = run_one(&root, &steps, &limits, &cache);
         assert!(reports.iter().all(|r| r.outcome == Outcome::Passed));
@@ -3738,6 +3952,7 @@ mod run_tests {
             cgroup: None,
             pin: false,
             measure: Measure::Off,
+            licences: Licences::default(),
         };
         let jobs = [JobSteps {
             label: "test",
@@ -4560,6 +4775,200 @@ mod run_tests {
         let outer = Step::unit("outer", dir.clone(), vec![inner]);
         let err = validate(&[outer]).unwrap_err().to_string();
         assert!(err.contains("needs one of its own"), "{err}");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A licensed tool whose queueing argument is `--queue`, and that says
+    /// it got no licence as FlexNet does.
+    struct Licensed(crate::tools::Licensing);
+
+    impl crate::tools::Tool for Licensed {
+        fn name(&self) -> &str {
+            "licensed"
+        }
+
+        fn probe(&self, _env: &ToolEnv) -> Result<crate::tools::ToolVersion> {
+            Ok(crate::tools::ToolVersion("1".into()))
+        }
+
+        fn licensing(&self) -> Option<&crate::tools::Licensing> {
+            Some(&self.0)
+        }
+    }
+
+    fn licensed_tool() -> Licensed {
+        Licensed(
+            crate::tools::Licensing::new(
+                vec!["--queue".into()],
+                &["Licensed number of users already reached".into()],
+                vec!["tool.log".into()],
+            )
+            .unwrap(),
+        )
+    }
+
+    /// A step of the licensed tool that gets no licence the first `busy`
+    /// times it runs, counted in `<root>/tries`, saying so in its log, and
+    /// writes the arguments it was given to its output.
+    fn no_licence_at_first(root: &Path, name: &str, busy: u32) -> Step {
+        let dir = root.join("work").join(name);
+        let script = format!(
+            "echo x >> ../../tries-{name}; \
+             if [ $(wc -l < ../../tries-{name}) -le {busy} ]; then \
+               echo 'Licensed number of users already reached' > tool.log; exit 3; \
+             fi; echo \"$@\" > out.txt"
+        );
+        let inv = Invocation::new("sh")
+            .args(["-c", script.as_str(), "sh", "--queue", "-x"])
+            .tool(licensed_tool())
+            .resource("lic", 1);
+        Step::exec(name, dir.clone(), inv).output("out", dir.join("out.txt"))
+    }
+
+    fn licences(wait: LicenceWait, timeout: Option<Duration>) -> Limits {
+        Limits {
+            licences: Licences {
+                wait,
+                retry: Duration::from_millis(100),
+                retry_max: Duration::from_millis(200),
+                timeout,
+            },
+            ..pool(1)
+        }
+    }
+
+    #[test]
+    fn a_step_that_gets_no_licence_gives_it_back_and_runs_again_later() {
+        let root = tmp("licence-retry");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Doris, Some(Duration::from_secs(60)));
+        // `other` needs the one licence too, and gets it while `busy` waits.
+        let steps = [
+            no_licence_at_first(&root, "busy", 2),
+            licensed(&root, "j", "other", 1),
+        ];
+        let reports = run_one(&root, &steps, &limits, &cache);
+        assert_eq!(
+            reports[0].outcome,
+            Outcome::Passed,
+            "{:?}",
+            reports[0].outcome
+        );
+        assert_eq!(reports[1].outcome, Outcome::Passed);
+        let timing = reports[0].timing.clone().unwrap();
+        let other = reports[1].timing.clone().unwrap();
+        assert!(other.started < timing.started);
+        assert_eq!(timing.licence_waits, 2);
+        // Two waits of 100 and 200 ms at the least, which are not its time.
+        assert!(timing.licence_waited >= Duration::from_millis(300));
+        assert!(reports[0].elapsed < timing.licence_waited);
+        // The tool's own queueing argument is taken out.
+        let out = root.join("work/busy/out.txt");
+        assert_eq!(fs::read_to_string(out).unwrap(), "-x\n");
+        assert_eq!(
+            fs::read_to_string(root.join("tries-busy")).unwrap(),
+            "x\nx\nx\n"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_step_gives_up_on_a_licence_after_the_timeout() {
+        let root = tmp("licence-timeout");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Doris, Some(Duration::from_millis(250)));
+        let reports = run_one(
+            &root,
+            &[no_licence_at_first(&root, "s", 99)],
+            &limits,
+            &cache,
+        );
+        let Outcome::SetupError(message) = &reports[0].outcome else {
+            panic!("{:?}", reports[0].outcome)
+        };
+        assert!(
+            message.starts_with("no licence free: Licensed number"),
+            "{message}"
+        );
+        assert!(message.contains("tool.log"), "{message}");
+        assert!(message.contains("(licences.timeout)"), "{message}");
+        assert!(reports[0].timing.as_ref().unwrap().licence_waits >= 2);
+        // Never cached: it never ran.
+        let tries = fs::read_to_string(root.join("tries-s"))
+            .unwrap()
+            .lines()
+            .count();
+        run_one(
+            &root,
+            &[no_licence_at_first(&root, "s", 99)],
+            &limits,
+            &cache,
+        );
+        let again = fs::read_to_string(root.join("tries-s"))
+            .unwrap()
+            .lines()
+            .count();
+        assert!(again > tries);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn with_licences_wait_fail_a_step_that_gets_no_licence_fails_at_once() {
+        let root = tmp("licence-fail");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Fail, None);
+        let reports = run_one(
+            &root,
+            &[no_licence_at_first(&root, "s", 1)],
+            &limits,
+            &cache,
+        );
+        let Outcome::SetupError(message) = &reports[0].outcome else {
+            panic!("{:?}", reports[0].outcome)
+        };
+        assert!(!message.contains("gave up"), "{message}");
+        assert_eq!(reports[0].timing.as_ref().unwrap().licence_waits, 1);
+        assert_eq!(fs::read_to_string(root.join("tries-s")).unwrap(), "x\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn with_licences_wait_tool_the_tool_queues_itself() {
+        let root = tmp("licence-tool");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Tool, None);
+        let reports = run_one(
+            &root,
+            &[no_licence_at_first(&root, "s", 0)],
+            &limits,
+            &cache,
+        );
+        assert_eq!(reports[0].outcome, Outcome::Passed);
+        // Given once, at the end, wherever the step had it.
+        let out = root.join("work/s/out.txt");
+        assert_eq!(fs::read_to_string(out).unwrap(), "-x --queue\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_unit_whose_child_gets_no_licence_starts_again_at_that_child() {
+        let root = tmp("licence-unit");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Doris, Some(Duration::from_secs(60)));
+        let dir = root.join("work/unit");
+        let first = counted(&dir, "first", "1");
+        let second = no_licence_at_first(&dir, "second", 1).after("first");
+        let unit = Step::unit("unit", dir.clone(), vec![first, second]);
+        let reports = run_one(&root, &[unit], &limits, &cache);
+        assert_eq!(
+            reports[0].outcome,
+            Outcome::Passed,
+            "{:?}",
+            reports[0].children
+        );
+        assert_eq!(reports[0].timing.as_ref().unwrap().licence_waits, 1);
+        // The child that was done is not run again.
+        assert_eq!(ran(&dir), ["first"]);
         fs::remove_dir_all(root).unwrap();
     }
 }

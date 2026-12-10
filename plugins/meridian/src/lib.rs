@@ -19,7 +19,9 @@
 pub mod report;
 pub mod script;
 
-use doris_plugin::{ExitCodes, Invocation, NamedPath, Outcome, StepOptions, Threads, options};
+use doris_plugin::{
+    ExitCodes, Invocation, NamedPath, Outcome, StepOptions, Threads, flexnet_no_licence, options,
+};
 use serde::{Deserialize, Serialize};
 
 wit_bindgen::generate!({
@@ -36,7 +38,7 @@ use exports::doris::plugin::crossing_checker::{
     self as checker, CrossingKind, CrossingLevel, CrossingMessage, CrossingPlan, CrossingReport,
     CrossingRequest, CrossingRule, ScriptStep,
 };
-use exports::doris::plugin::tool::{self, Capability, Info, Judging, VersionFrom};
+use exports::doris::plugin::tool::{self, Capability, Info, Judging, Licensing, VersionFrom};
 
 use report::{Category, Level};
 use script::Script;
@@ -150,6 +152,12 @@ fn describe(kind: Kind) -> Info {
     Info {
         name: kind.tool().into(),
         licence_pools: vec![kind.tool().into()],
+        // Meridian has no way to wait for a licence itself.
+        licensing: Some(Licensing {
+            queue_args: vec![],
+            no_licence: flexnet_no_licence(),
+            logs: vec![kind.log()],
+        }),
     }
 }
 

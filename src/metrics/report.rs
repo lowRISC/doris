@@ -323,6 +323,8 @@ mod tests {
                 },
                 tool: None,
                 parts: Vec::new(),
+                licence_waits: 0,
+                licence_waited: 0.0,
             }),
             children: Vec::new(),
         }
@@ -343,6 +345,8 @@ mod tests {
             max_steps: 4,
             peak_steps: 2,
             waited_seconds: 0.0,
+            licence_waits: 0,
+            licence_waited_seconds: 0.0,
             step_seconds: 150.0,
             cpu_seconds: 450.0,
             pools: vec![Pool {

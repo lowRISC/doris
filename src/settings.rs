@@ -179,6 +179,75 @@ impl Default for Measurements {
     }
 }
 
+/// Who waits for a licence that is not free: `licences.wait`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LicenceWait {
+    /// doris: the tool is run without its own queueing, and a step that got
+    /// no licence gives back what it holds and is started again later.
+    #[default]
+    Doris,
+    /// The tool, in the licence server's queue, holding the step's place
+    /// while it waits.
+    Tool,
+    /// Nobody: a step that gets no licence fails at once.
+    Fail,
+}
+
+impl LicenceWait {
+    pub fn parse(value: &str) -> Result<LicenceWait> {
+        match value {
+            "doris" => Ok(LicenceWait::Doris),
+            "tool" => Ok(LicenceWait::Tool),
+            "fail" => Ok(LicenceWait::Fail),
+            _ => bail!("licences.wait: `{value}` is not `doris`, `tool` or `fail`"),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LicenceWait::Doris => "doris",
+            LicenceWait::Tool => "tool",
+            LicenceWait::Fail => "fail",
+        }
+    }
+}
+
+/// The `licences.*` settings: how a step that gets no licence waits for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Licences {
+    pub wait: LicenceWait,
+    /// How long doris waits before it first starts such a step again. Each
+    /// wait after is twice the one before, up to `retry_max`.
+    pub retry: Duration,
+    pub retry_max: Duration,
+    /// How long a step goes without a licence before it is given up on.
+    /// `None` is `never`.
+    pub timeout: Option<Duration>,
+}
+
+impl Default for Licences {
+    fn default() -> Licences {
+        Licences {
+            wait: LicenceWait::Doris,
+            retry: Duration::from_secs(30),
+            retry_max: Duration::from_secs(5 * 60),
+            timeout: Some(Duration::from_secs(60 * 60)),
+        }
+    }
+}
+
+impl Licences {
+    /// How long to wait after the `tries`th time a step got no licence: the
+    /// first wait is `retry`, and each after it twice the one before, up to
+    /// `retry_max`.
+    pub fn backoff(&self, tries: u32) -> Duration {
+        let doubling = 2u32.saturating_pow(tries.saturating_sub(1).min(16));
+        self.retry
+            .saturating_mul(doubling)
+            .min(self.retry_max.max(self.retry))
+    }
+}
+
 /// Every setting, as the layers leave it.
 #[derive(Debug)]
 pub struct Settings {
@@ -207,6 +276,8 @@ pub struct Settings {
     /// Where measurements are kept, and for how long, and what
     /// `doris resources` needs of them.
     pub measurements: Measurements,
+    /// How steps wait for licences.
+    pub licences: Licences,
     /// Each key a layer set: its value as written, and where from.
     pub origins: BTreeMap<String, (String, Origin)>,
     /// Values a limit lowered.
@@ -227,6 +298,7 @@ impl Default for Settings {
             pin: false,
             measure: Measure::Auto,
             measurements: Measurements::default(),
+            licences: Licences::default(),
             origins: BTreeMap::new(),
             warnings: Vec::new(),
         }
@@ -384,6 +456,25 @@ impl Settings {
                     .parse()
                     .map_err(|_| anyhow!("{key}: `{value}` is not `true` or `false`"))?
             }
+            "licences.wait" => self.licences.wait = LicenceWait::parse(value)?,
+            "licences.retry" | "licences.retry_max" => {
+                let d = humantime::parse_duration(value)
+                    .ok()
+                    .filter(|d| !d.is_zero())
+                    .ok_or_else(|| anyhow!("{key}: `{value}` is not a duration such as `30s`"))?;
+                match key {
+                    "licences.retry" => self.licences.retry = d,
+                    _ => self.licences.retry_max = d,
+                }
+            }
+            "licences.timeout" => {
+                self.licences.timeout = match value {
+                    "never" => None,
+                    v => Some(humantime::parse_duration(v).map_err(|_| {
+                        anyhow!("{key}: `{value}` is not a duration such as `1h`, or `never`")
+                    })?),
+                }
+            }
             "dirs.keep_failed" => {
                 self.dirs.keep_failed = value
                     .parse()
@@ -398,7 +489,7 @@ impl Settings {
                 }
             }
             _ => bail!(
-                "there is no setting `{key}`: the settings are jobs.max, pools.NAME, resources.enforce, resources.cgroup, resources.pin, resources.measure, resources.min_samples, resources.min_change, measurements.dir, measurements.max_age, dirs.keep_failed, dirs.work_max_age, tools.NAME.path, plugins.path and gc.*"
+                "there is no setting `{key}`: the settings are jobs.max, pools.NAME, resources.enforce, resources.cgroup, resources.pin, resources.measure, resources.min_samples, resources.min_change, measurements.dir, measurements.max_age, licences.wait, licences.retry, licences.retry_max, licences.timeout, dirs.keep_failed, dirs.work_max_age, tools.NAME.path, plugins.path and gc.*"
             ),
         }
         Ok(())
@@ -461,7 +552,7 @@ impl Settings {
     pub fn table(&self) -> Vec<(String, String, String)> {
         let g = gc::Settings::default();
         debug_assert_eq!(g.keep_age, Some(Duration::from_secs(30 * 24 * 3600)));
-        let defaults: [(&str, String); 17] = [
+        let defaults: [(&str, String); 21] = [
             ("jobs.max", "one per CPU thread".to_owned()),
             ("resources.enforce", Enforce::Off.label().to_owned()),
             ("resources.cgroup", "doris's own".to_owned()),
@@ -471,6 +562,10 @@ impl Settings {
             ("resources.min_change", "20%".to_owned()),
             ("measurements.dir", "~/.cache/doris/measurements".to_owned()),
             ("measurements.max_age", "365d".to_owned()),
+            ("licences.wait", LicenceWait::default().label().to_owned()),
+            ("licences.retry", "30s".to_owned()),
+            ("licences.retry_max", "5m".to_owned()),
+            ("licences.timeout", "1h".to_owned()),
             ("dirs.keep_failed", Dirs::default().keep_failed.to_string()),
             ("dirs.work_max_age", "14d".to_owned()),
             ("gc.keep_age", "30d".to_owned()),
@@ -596,6 +691,37 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn licences_wait_and_back_off_as_set() {
+        let set = |pairs: &[&str]| {
+            Settings::load(&Sources {
+                set: pairs.iter().map(|p| p.to_string()).collect(),
+                ..Sources::default()
+            })
+        };
+        let s = set(&[]).unwrap();
+        assert_eq!(s.licences, Licences::default());
+        let s = set(&[
+            "licences.wait=fail",
+            "licences.retry=10s",
+            "licences.retry_max=35s",
+            "licences.timeout=never",
+        ])
+        .unwrap();
+        assert_eq!(s.licences.wait, LicenceWait::Fail);
+        assert_eq!(s.licences.timeout, None);
+        let waits: Vec<u64> = (1..=4).map(|n| s.licences.backoff(n).as_secs()).collect();
+        assert_eq!(waits, [10, 20, 35, 35]);
+        let err = set(&["licences.wait=later"]).unwrap_err();
+        assert!(format!("{err:#}").contains("not `doris`, `tool` or `fail`"));
+        assert!(set(&["licences.retry=0s"]).is_err());
+        let rows = Settings::default().table();
+        assert!(
+            rows.iter()
+                .any(|(k, v, _)| k == "licences.wait" && v == "doris")
+        );
     }
 
     #[test]

@@ -233,12 +233,33 @@ interface tool {
         rdc-checker,
     }
 
+    /// How a licensed tool says it could not get a licence, so doris can
+    /// wait for one, and how it waits for one itself.
+    record licensing {
+        /// Arguments that make the tool wait in the licence server's queue
+        /// itself, such as Xcelium's `-licqueue`. doris adds them to the
+        /// tool's commands with `licences.wait = tool`, and otherwise takes
+        /// them out, wherever they come from.
+        queue-args: list<string>,
+        /// Regular expressions, any of which in the output of a command
+        /// that did not pass means no licence was free: not that the tool
+        /// or the design went wrong. Each is matched line by line.
+        no-licence: list<string>,
+        /// Logs the tool writes besides its standard output and error,
+        /// relative to the command's working directory, that `no-licence`
+        /// is looked for in.
+        logs: list<string>,
+    }
+
     record info {
         /// The name config binds the tool by, and results record.
         name: string,
         /// Resource pools the tool's commands hold, such as the site's
         /// licences for it. Each gets a default size.
         licence-pools: list<string>,
+        /// How the tool says it got no licence. None for a tool that needs
+        /// none.
+        licensing: option<licensing>,
     }
 
     describe: func() -> info;

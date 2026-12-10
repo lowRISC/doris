@@ -183,6 +183,44 @@ pub trait Tool: Send + Sync {
     fn plugin(&self) -> Option<&str> {
         None
     }
+    /// How the tool says it got no licence, if it needs one. Not keyed: it
+    /// decides whether a step runs again, not what it makes.
+    fn licensing(&self) -> Option<&Licensing> {
+        None
+    }
+}
+
+/// How a licensed tool says it could not get a licence, and how it waits for
+/// one itself. See `licensing` in `wit/plugin.wit`.
+#[derive(Clone, Debug)]
+pub struct Licensing {
+    /// Arguments that make the tool wait in the licence server's queue.
+    pub queue_args: Vec<String>,
+    /// Any of these in the tool's output means no licence was free.
+    pub no_licence: Vec<regex::Regex>,
+    /// Logs, relative to the command's working directory, they are looked
+    /// for in besides its standard output and error.
+    pub logs: Vec<String>,
+}
+
+impl Licensing {
+    /// Each pattern compiled, matched line by line.
+    pub fn new(queue_args: Vec<String>, no_licence: &[String], logs: Vec<String>) -> Result<Self> {
+        let no_licence = no_licence
+            .iter()
+            .map(|p| {
+                regex::RegexBuilder::new(p)
+                    .multi_line(true)
+                    .build()
+                    .map_err(|e| anyhow!("licensing pattern `{p}`: {e}"))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Licensing {
+            queue_args,
+            no_licence,
+            logs,
+        })
+    }
 }
 
 /// A program a step runs that is no capability's tool, such as a compiler:

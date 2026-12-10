@@ -43,6 +43,7 @@ impl tool::Guest for Slang {
         Info {
             name: "slang".into(),
             licence_pools: vec![],
+            licensing: None,
         }
     }
 

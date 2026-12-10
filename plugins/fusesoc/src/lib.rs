@@ -136,6 +136,7 @@ impl tool::Guest for Fusesoc {
         Info {
             name: "fusesoc".into(),
             licence_pools: vec![],
+            licensing: None,
         }
     }
 

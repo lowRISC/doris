@@ -26,7 +26,7 @@ A tool can be added to doris, or kept outside it: the plugin is the same either 
    ```
 
 2. **Implement `tool::Guest`**, which every plugin exports, and `export!` the type.
-   - `describe` gives the name config binds the tool by, which is also the name of its `tools.<name>` table, and the resource pools its commands hold, such as the site's licences for it. Each pool it names gets the default size of a licence pool.
+   - `describe` gives the name config binds the tool by, which is also the name of its `tools.<name>` table, and the resource pools its commands hold, such as the site's licences for it. Each pool it names gets the default size of a licence pool. A licensed tool also gives its `licensing`: the arguments that make it wait in the licence server's queue itself, which doris adds or takes out by `licences.wait`, and the patterns in its output and logs that mean it got no licence, so doris can start the step again later. `doris_plugin::flexnet_no_licence()` has FlexNet's. See [Waiting for licences](../running/index.md#waiting-for-licences).
    - `probe` says how doris finds the tool's version, so a new version reruns the step: most are a command, such as `["slang", "--version"]`, which doris runs once when it works out a cache key, never while planning.
    - `key-env` names any host variable that changes what the tool writes as a capability. Return none unless one does: a variable in it splits the cache between machines that set it differently.
    - `check-options` reads the options into the tool's `Options` type (see step 4), so a mistake in a config is found when it loads.

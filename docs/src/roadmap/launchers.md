@@ -26,7 +26,7 @@ Launchers only see steps. No launcher knows a tool, and one scheduler serves the
 
 ## Sharing licences between runs
 
-Resource pools are counted within one run. Two runs at once, in one checkout or in two, or on two hosts, each start up to their own pool sizes, so together they can ask the licence server for more than the site has. Xcelium and IMC wait in the server's queue when that happens (`-licqueue`), so nothing fails, but the waiting is not visible to doris and a step's measured time includes it.
+Resource pools are counted within one run. Two runs at once, in one checkout or in two, or on two hosts, each start up to their own pool sizes, so together they can ask the licence server for more than the site has. A step whose tool then gets no licence gives back what it holds and is started again later (see [Waiting for licences](../running/index.md#waiting-for-licences)), so nothing fails, but each run only finds out by trying.
 
 What is needed is a pool that several processes and hosts count against together: a pool server, a lock directory on a shared filesystem with one file per licence, or the licence server's own count. Until then, give each run a share with `--set pools.NAME=N`.
 

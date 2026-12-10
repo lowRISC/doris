@@ -11,6 +11,9 @@ use serde::Deserialize;
 
 use crate::{ASCENTLINT_FLAGS, ASCENTLINT_SCRIPT, FILELIST, Format, VERIBLE_FLAGS};
 
+/// The AscentLint option that makes it wait in the licence server's queue.
+const ASCENTLINT_WAIT: &str = "-wait_license";
+
 /// What flattening reads and writes files with: the host's files in the
 /// plugin, and the machine's in a test.
 pub trait Files {
@@ -380,10 +383,19 @@ impl Edam {
     /// script, then the target's `ascentlint_options`. Edalize's Makefile
     /// gives the options to the shell, which splits them into words; they
     /// are split on white space here, without the shell's quoting.
+    ///
+    /// `-wait_license` is left out: whether to wait for a licence is the
+    /// site's choice, `licences.wait`, not the core's, and doris adds it to
+    /// AscentLint's command when the site has the tool wait.
     fn ascentlint_flags(&self, script: &str) -> String {
         let mut flags = vec!["-i".to_owned(), script.to_owned()];
         for option in strings(self.option("ascentlint", "ascentlint_options")) {
-            flags.extend(option.split_whitespace().map(str::to_owned));
+            flags.extend(
+                option
+                    .split_whitespace()
+                    .filter(|w| *w != ASCENTLINT_WAIT)
+                    .map(str::to_owned),
+            );
         }
         flags.join("\n") + "\n"
     }
@@ -781,7 +793,7 @@ files:
         );
         assert_eq!(
             read("ascentlint.flags"),
-            "-i\n../flatten/ascentlint.tcl\n-wait_license\n-stop_on_error\n-x\n"
+            "-i\n../flatten/ascentlint.tcl\n-stop_on_error\n-x\n"
         );
         fs::remove_dir_all(job).unwrap();
     }
