@@ -531,6 +531,21 @@ pub struct StepMetrics {
     /// service. Each was measured in a cgroup of its own, under the step's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<PartMetrics>,
+    /// How many times its tool got no licence, whether or not it was
+    /// started again, and the time that took: its runs that got none, and
+    /// the waits between. Neither `waited` nor `seconds` has that time.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub licence_waits: u32,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub licence_waited: f64,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_f64(x: &f64) -> bool {
+    *x == 0.0
 }
 
 /// One part of a step with services, as a result file records it.
@@ -597,6 +612,8 @@ pub fn step_results(reports: &[StepReport]) -> Vec<StepResult> {
                         true => t.parts.iter().map(part_metrics).collect(),
                         false => Vec::new(),
                     },
+                    licence_waits: t.licence_waits,
+                    licence_waited: t.licence_waited.as_secs_f64(),
                 }
             }),
             children: r

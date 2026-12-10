@@ -17,7 +17,7 @@ The step reports on **this run alone**. Coverage is not merged across runs (see 
 |                 |                                                                          |
 | --------------- | ------------------------------------------------------------------------ |
 | **Depends on**  | [`run`](run.md) (the coverage database), passed or failed                |
-| **Command**     | `imc -licqueue [<args>] -execcmd '<commands>'`, run in `coverage/`       |
+| **Command**     | `imc [<args>] -execcmd '<commands>'`, run in `coverage/`                 |
 | **Outputs**     | `coverage/summary.txt`, `coverage/detail.txt`, `coverage/html/`          |
 | **Key tools**   | `imc`, by the version `imc -version` prints                              |
 | **Passes when** | IMC prints no `*E` or `*F` line and the three outputs exist              |
@@ -46,7 +46,7 @@ The database is given by its absolute path, `<abs>` here, in braces so that Tcl 
 | `detail.txt`  | Every covergroup, coverpoint and bin, with hit counts. Look here for the bins not hit |
 | `html/`       | IMC's HTML report of every metric. Open `html/index.html`                             |
 
-`detachable_report_data` makes IMC write the HTML report's data to `html/report_data/`, which is the file dvplan annotates a verification plan from. `-licqueue` waits for a licence rather than failing. The two `report` commands are IMC's legacy text reports, so each prints a `*W,REPDEP` warning: `report_metrics` only writes HTML.
+`detachable_report_data` makes IMC write the HTML report's data to `html/report_data/`, which is the file dvplan annotates a verification plan from. doris adds `-licqueue`, which has IMC wait for a licence, only with `licences.wait = tool` (see [Waiting for licences](../running/index.md#waiting-for-licences)). The two `report` commands are IMC's legacy text reports, so each prints a `*W,REPDEP` warning: `report_metrics` only writes HTML.
 
 ### What `passed` means
 
