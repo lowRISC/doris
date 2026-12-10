@@ -491,6 +491,11 @@ pub enum Outcome {
     StepError(String),
     SetupError(String),
     Skipped,
+    /// The step's tool could not get a licence: its command ended, and
+    /// said so, before it did anything. The scheduler starts the step again
+    /// later, or gives up on it with a setup error, so a step never ends
+    /// with this outcome.
+    NoLicence(String),
 }
 
 impl Outcome {
@@ -499,14 +504,17 @@ impl Outcome {
             Outcome::Passed => "passed",
             Outcome::Failed(_) => "failed",
             Outcome::StepError(_) => "step error",
-            Outcome::SetupError(_) => "setup error",
+            Outcome::SetupError(_) | Outcome::NoLicence(_) => "setup error",
             Outcome::Skipped => "skipped",
         }
     }
 
     pub fn message(&self) -> Option<&str> {
         match self {
-            Outcome::Failed(m) | Outcome::StepError(m) | Outcome::SetupError(m) => Some(m),
+            Outcome::Failed(m)
+            | Outcome::StepError(m)
+            | Outcome::SetupError(m)
+            | Outcome::NoLicence(m) => Some(m),
             Outcome::Passed | Outcome::Skipped => None,
         }
     }
@@ -518,7 +526,7 @@ impl Outcome {
             Outcome::Skipped => 1,
             Outcome::Failed(_) => 2,
             Outcome::StepError(_) => 3,
-            Outcome::SetupError(_) => 4,
+            Outcome::SetupError(_) | Outcome::NoLicence(_) => 4,
         }
     }
 }

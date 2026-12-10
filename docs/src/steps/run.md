@@ -71,7 +71,7 @@ The service declares what the simulator writes as its own outputs, which are out
 ### Xcelium
 
 ```sh
-RVFI_DII_PORT=<port> xrun -64bit -R -licqueue -snapshot snapshot -l run.log \
+RVFI_DII_PORT=<port> xrun -64bit -R -snapshot snapshot -l run.log \
     -coverage functional -covworkdir cov_work -covoverwrite -covtest <dut.test> \
     +UVM_TESTNAME=<dut.test> -input '@run; finish' <run args>      # in run/dut/
 ```

@@ -184,6 +184,21 @@ impl Invocation {
     }
 }
 
+/// What a tool licensed through FlexNet (FLEXlm) prints when every licence
+/// of the feature it asks for is taken: error -4, "Licensed number of
+/// users already reached". For a tool's `licensing.no-licence`. Other
+/// FlexNet errors, such as a licence server that can't be reached (-15),
+/// are not waited out: someone has to look at them.
+pub const FLEXNET_NO_LICENCE: &[&str] = &[
+    r"Licensed number of users already reached",
+    r"(?:FlexNet Licensing|FLEXlm) error: ?-4,",
+];
+
+/// The same, as a plugin's `licensing.no-licence` has them.
+pub fn flexnet_no_licence() -> Vec<String> {
+    FLEXNET_NO_LICENCE.iter().map(|p| (*p).to_owned()).collect()
+}
+
 /// A tool's options from their JSON. A tool's `Options` type denies unknown
 /// fields, so a table with a mistake in it is an error when config loads.
 pub fn options<T: DeserializeOwned>(json: &str) -> Result<T, String> {

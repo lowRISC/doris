@@ -44,6 +44,7 @@ impl tool::Guest for Sail {
         Info {
             name: "sail".into(),
             licence_pools: vec![],
+            licensing: None,
         }
     }
 

@@ -48,6 +48,7 @@ impl tool::Guest for Verible {
         Info {
             name: "verible".into(),
             licence_pools: vec![],
+            licensing: None,
         }
     }
 

@@ -8,7 +8,8 @@
 
 use doris_plugin::lint::{message, source_place, verdict};
 use doris_plugin::{
-    ExitCodes, FilelistFormat, Invocation, LintMessage, Outcome, Severity, StepOptions, options,
+    ExitCodes, FilelistFormat, Invocation, LintMessage, Outcome, Severity, StepOptions,
+    flexnet_no_licence, options,
 };
 use serde::Deserialize;
 
@@ -22,7 +23,7 @@ wit_bindgen::generate!({
 });
 
 use exports::doris::plugin::linter::{self, LintPlan, LintRequest};
-use exports::doris::plugin::tool::{self, Capability, Info, Judging, VersionFrom};
+use exports::doris::plugin::tool::{self, Capability, Info, Judging, Licensing, VersionFrom};
 
 /// The `tools.ascentlint` table of a flow config file.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -63,6 +64,11 @@ impl tool::Guest for Ascentlint {
         Info {
             name: "ascentlint".into(),
             licence_pools: vec![POOL.into()],
+            licensing: Some(Licensing {
+                queue_args: vec!["-wait_license".into()],
+                no_licence: flexnet_no_licence(),
+                logs: vec![LOG.into()],
+            }),
         }
     }
 

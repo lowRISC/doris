@@ -117,6 +117,7 @@ impl tool::Guest for Verilator {
         Info {
             name: "verilator".into(),
             licence_pools: vec![],
+            licensing: None,
         }
     }
 
