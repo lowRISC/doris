@@ -44,23 +44,25 @@ The metadata follows the `lowrisc-dv-evidence` format, so other tools that read 
 
 `metrics` is what the scheduler measured of the step (see [Metrics](index.md#metrics)). A skipped step has none. Times are in seconds.
 
-| Field               | Meaning                                                                                                                                                   |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `started`           | When the step started, from the start of the run. For a step that waited for a pool, when it got it                                                       |
-| `ended`             | When it ended, from the start of the run                                                                                                                  |
-| `waited`            | How long it was ready but held back                                                                                                                       |
-| `key_seconds`       | How long it took to work out its cache key and look for it in the cache, before `started`. Part of `seconds`: for a cached step, nearly all of it         |
-| `cpu_seconds`       | CPU time of its processes: its cgroup's, if it was measured in one. Left out for a cached step and for one a plugin runs itself                           |
-| `max_rss_bytes`     | The most memory any one of its processes had resident. Left out with `cpu_seconds`                                                                        |
-| `memory_peak_bytes` | The most memory the step had at once, all its processes together. Only for a step [measured](index.md#measuring-steps) in a cgroup, as are the next three |
-| `parallelism`       | How many CPUs it kept busy on average                                                                                                                     |
-| `parallelism_p95`   | How many CPUs it kept busy in its busiest seconds                                                                                                         |
-| `disk_peak_bytes`   | The most its working directory took on disk                                                                                                               |
-| `resources`         | What it held from each resource pool: `memory` and `disk` in bytes. Left out if it held nothing, as a cached step did                                     |
-| `tool`              | The tool its command runs, if it runs one                                                                                                                 |
-| `parts`             | For a step with services, each part: its command, then each service, measured each in a cgroup of its own. See below                                      |
+| Field               | Meaning                                                                                                                                                           |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `started`           | When the step started, from the start of the run. For a step that waited for a pool, when it got it                                                               |
+| `ended`             | When it ended, from the start of the run                                                                                                                          |
+| `waited`            | How long it was ready but held back                                                                                                                               |
+| `key_seconds`       | How long it took to work out its cache key and look for it in the cache, before `started`. Part of `seconds`: for a cached step, nearly all of it                 |
+| `cpu_seconds`       | CPU time of its processes: its cgroup's, if it was measured in one. Left out for a cached step and for one a plugin runs itself                                   |
+| `max_rss_bytes`     | The most memory any one of its processes had resident. Left out with `cpu_seconds`                                                                                |
+| `memory_peak_bytes` | The most memory the step had at once, all its processes together. Only for a step [measured](index.md#measuring-steps) in a cgroup, as are the next three         |
+| `parallelism`       | How many CPUs it kept busy on average                                                                                                                             |
+| `parallelism_p95`   | How many CPUs it kept busy in its busiest seconds                                                                                                                 |
+| `disk_peak_bytes`   | The most its working directory took on disk                                                                                                                       |
+| `resources`         | What it held from each resource pool: `memory` and `disk` in bytes. Left out if it held nothing, as a cached step did                                             |
+| `tool`              | The tool its command runs, if it runs one                                                                                                                         |
+| `parts`             | For a step with services, each part: its command, then each service, measured each in a cgroup of its own. See below                                              |
+| `licence_waits`     | How many times its tool got no licence, whether or not it was started again. Left out if it never did (see [Waiting for licences](index.md#waiting-for-licences)) |
+| `licence_waited`    | The time that took: its runs that got no licence, and the waits before the next. Left out with `licence_waits`                                                    |
 
-`seconds` is the time the step itself took, `key_seconds` included and `waited` not.
+`seconds` is the time the step itself took, `key_seconds` included and `waited` and `licence_waited` not.
 
 Each of `parts` has `service`, left out for the command, `tool`, `resources`, what the part held, and `cpu_seconds`, `memory_peak_bytes`, `parallelism` and `parallelism_p95` of the part alone. `killed_for_memory: true` marks a part the kernel killed a process of. The step's own fields are of all its parts together.
 
@@ -68,16 +70,17 @@ Each of `parts` has `service`, left out for the command, `tool`, `resources`, wh
 
 `doris run` also writes `scratch/doris/<flow>/metrics.json`, with what the scheduler measured of the whole run. Its `schema` is `doris/run-metrics/1`. Each run of a flow replaces it. A copy is kept with the run's GC root, as each job's result is, so a past run's metrics can still be reported on.
 
-| Field                         | Meaning                                                                                                                                           |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `produced_by`, `timestamp`    | As in a result file                                                                                                                               |
-| `command`                     | The command line of the run                                                                                                                       |
-| `wall_seconds`                | How long the steps of the run took, from the first starting to the last ending                                                                    |
-| `max_steps`, `peak_steps`     | `-j`, and the most steps that ran at once                                                                                                         |
-| `waited_seconds`              | How long steps were held back by `-j`, added over the steps                                                                                       |
-| `step_seconds`, `cpu_seconds` | The time and the CPU time of the steps that ran, added together                                                                                   |
-| `pools`                       | A list, one per pool a step held some of: `name`, `size` if it is limited, `peak`, `steps` and `waited_seconds`. `memory` and `disk` are in bytes |
-| `jobs`                        | Per job: `id`, `outcome`, and `steps` as in its result file                                                                                       |
+| Field                                     | Meaning                                                                                                                                           |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `produced_by`, `timestamp`                | As in a result file                                                                                                                               |
+| `command`                                 | The command line of the run                                                                                                                       |
+| `wall_seconds`                            | How long the steps of the run took, from the first starting to the last ending                                                                    |
+| `max_steps`, `peak_steps`                 | `-j`, and the most steps that ran at once                                                                                                         |
+| `waited_seconds`                          | How long steps were held back by `-j`, added over the steps                                                                                       |
+| `step_seconds`, `cpu_seconds`             | The time and the CPU time of the steps that ran, added together                                                                                   |
+| `licence_waits`, `licence_waited_seconds` | How many times steps got no licence, and the time that took, added over the steps. Left out if none did                                           |
+| `pools`                                   | A list, one per pool a step held some of: `name`, `size` if it is limited, `peak`, `steps` and `waited_seconds`. `memory` and `disk` are in bytes |
+| `jobs`                                    | Per job: `id`, `outcome`, and `steps` as in its result file                                                                                       |
 
 ```sh
 # The steps that waited longest, and for how long.

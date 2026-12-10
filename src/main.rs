@@ -1154,6 +1154,7 @@ fn default_limits(repo: &Repo, steps: usize) -> exec::Limits {
         cgroup: None,
         pin: false,
         measure: enforce::Measure::Off,
+        licences: settings::Licences::default(),
     };
     // A plugin that does not load is reported when its tool is used.
     for pool in tools::licence_pools().unwrap_or_default() {
@@ -1174,6 +1175,7 @@ fn limits(repo: &Repo, settings: &settings::Settings) -> exec::Limits {
     limits.cgroup = settings.cgroup.clone();
     limits.pin = settings.pin;
     limits.measure = settings.measure;
+    limits.licences = settings.licences;
     for (pool, size) in &settings.pools {
         if pool == step::DISK {
             limits.disk = None;

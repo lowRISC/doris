@@ -43,6 +43,12 @@ pub struct RunMetrics {
     /// Summed over the steps that ran.
     pub step_seconds: f64,
     pub cpu_seconds: f64,
+    /// How many times steps got no licence, and the time that took, summed
+    /// over the steps.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub licence_waits: u32,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub licence_waited_seconds: f64,
     pub pools: Vec<Pool>,
     pub jobs: Vec<Job>,
 }
@@ -99,6 +105,17 @@ impl RunMetrics {
                 .iter()
                 .filter_map(cpu)
                 .map(|c| c.as_secs_f64())
+                .sum::<f64>()
+                + 0.0,
+            licence_waits: ran
+                .iter()
+                .filter_map(|r| r.timing.as_ref())
+                .map(|t| t.licence_waits)
+                .sum(),
+            licence_waited_seconds: ran
+                .iter()
+                .filter_map(|r| r.timing.as_ref())
+                .map(|t| t.licence_waited.as_secs_f64())
                 .sum::<f64>()
                 + 0.0,
             pools: run
@@ -274,8 +291,30 @@ impl RunMetrics {
                 self.max_steps
             ));
         }
+        if self.licence_waits > 0 {
+            let steps = steps()
+                .filter(|(_, s)| s.metrics.as_ref().is_some_and(|m| m.licence_waits > 0))
+                .count();
+            lines.push(format!(
+                "  {} got no licence {} in all, and waited {} for one (licences.wait)",
+                plural(steps, "step"),
+                match self.licence_waits {
+                    1 => "once".to_owned(),
+                    n => format!("{n} times"),
+                },
+                duration(self.licence_waited_seconds)
+            ));
+        }
         lines
     }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+fn is_zero_f64(x: &f64) -> bool {
+    *x == 0.0
 }
 
 /// Whether a step ran in this run: it was neither cached nor skipped.
@@ -315,6 +354,8 @@ mod tests {
             measured: None,
             resources: held.iter().map(|(p, n)| (p.to_string(), *n)).collect(),
             parts: Vec::new(),
+            licence_waits: 0,
+            licence_waited: Duration::ZERO,
         })
     }
 

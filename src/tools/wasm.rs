@@ -280,6 +280,10 @@ impl Tool for PluginTool {
     fn plugin(&self) -> Option<&str> {
         Some(&self.plugin.hash)
     }
+
+    fn licensing(&self) -> Option<&crate::tools::Licensing> {
+        self.plugin.licensing.as_ref()
+    }
 }
 
 impl Linter for PluginTool {
@@ -1143,7 +1147,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             build.invocation.to_string(),
-            "xrun -64bit -sv -licqueue -elaborate -snapshot snapshot -l build.log -access +r \
+            "xrun -64bit -sv -elaborate -snapshot snapshot -l build.log -access +r \
              +define+XCELIUM -defparam tb.Depth=4 -f /w/flatten/filelist.f /r/dv/model.cc -top tb"
         );
         let run = sim

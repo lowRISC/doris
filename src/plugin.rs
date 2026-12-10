@@ -179,6 +179,8 @@ pub struct Plugin {
     pub origin: Origin,
     /// Resource pools its tool's commands hold, such as licences.
     pub licence_pools: Vec<String>,
+    /// How its tool says it got no licence, if it needs one.
+    pub licensing: Option<crate::tools::Licensing>,
     pre: InstancePre<State>,
     tool: tool::GuestIndices,
     linter: Option<linter::GuestIndices>,
@@ -357,6 +359,7 @@ impl Plugin {
             hash,
             origin,
             licence_pools: Vec::new(),
+            licensing: None,
             linter: linter::GuestIndices::new(&pre).ok(),
             simulator: simulator::GuestIndices::new(&pre).ok(),
             coverage_reporter: coverage_reporter::GuestIndices::new(&pre).ok(),
@@ -385,6 +388,11 @@ impl Plugin {
         }
         plugin.name = info.name;
         plugin.licence_pools = info.licence_pools;
+        plugin.licensing = info
+            .licensing
+            .map(|l| crate::tools::Licensing::new(l.queue_args, &l.no_licence, l.logs))
+            .transpose()
+            .with_context(|| format!("plugin `{}`", plugin.name))?;
         if plugin.capabilities().is_empty() {
             bail!("plugin `{}` provides no capability", plugin.name);
         }
@@ -629,6 +637,23 @@ mod tests {
         assert_eq!(verilator.origin, Origin::Embedded);
         assert_eq!(verilator.hash.len(), 64);
         assert_eq!(registry.get("xcelium").unwrap().licence_pools, ["xcelium"]);
+        // A licensed tool says how it queues for a licence and how it says
+        // it got none; one that needs none says nothing.
+        let queue = |tool: &str| {
+            let plugin = registry.get(tool).unwrap();
+            plugin.licensing.as_ref().map(|l| l.queue_args.clone())
+        };
+        assert_eq!(queue("xcelium").unwrap(), ["-licqueue"]);
+        assert_eq!(queue("imc").unwrap(), ["-licqueue"]);
+        assert_eq!(queue("ascentlint").unwrap(), ["-wait_license"]);
+        assert_eq!(queue("meridiancdc").unwrap(), Vec::<String>::new());
+        assert_eq!(queue("verilator"), None);
+        let xcelium = registry.get("xcelium").unwrap().licensing.clone().unwrap();
+        let said = "Licensed number of users already reached.\nFeature: xcelium_single\n\
+                    FlexNet Licensing error:-4,132";
+        assert!(xcelium.no_licence.iter().all(|re| re.is_match(said)));
+        let down = "FlexNet Licensing error:-15,10. System Error: 111";
+        assert!(!xcelium.no_licence.iter().any(|re| re.is_match(down)));
         // A crossing checker's capability is the kind it says it checks.
         assert_eq!(
             registry.get("meridiancdc").unwrap().capabilities(),
