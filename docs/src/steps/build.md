@@ -10,16 +10,16 @@ Compiles and elaborates a testbench into a simulation snapshot. Used by [TestRIG
 
 ## Xcelium
 
-|                  |                                                                                                                                  |
-| ---------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| **Depends on**   | [`filelist`](filelist.md) (the sources) and [`flatten`](flatten.md) (the list naming them)                                       |
-| **Input**        | Each source in `dut.dpi`                                                                                                         |
-| **Command**      | `xrun -64bit -sv -licqueue -elaborate -snapshot snapshot -l build.log ... -f flatten/filelist.f -top <dut.top>`, run in `build/` |
-| **Output**       | `build/xcelium.d/`, the library holding the snapshot                                                                             |
-| **Debug output** | `build/build.log`, Xcelium's log of the build. Kept, and cached, only in a run with `--debug`                                    |
-| **Prechecks**    | `xrun` on `PATH`                                                                                                                 |
-| **Key tools**    | `xcelium`, by the version `xrun -version` prints                                                                                 |
-| **Passes when**  | `xrun` exits 0, and `build/xcelium.d/` and `build/build.log` exist                                                               |
+|                  |                                                                                                                        |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **Depends on**   | [`filelist`](filelist.md) (the sources) and [`flatten`](flatten.md) (the list naming them)                             |
+| **Input**        | Each source in `dut.dpi`                                                                                               |
+| **Command**      | `xrun -64bit -sv -elaborate -snapshot snapshot -l build.log ... -f flatten/filelist.f -top <dut.top>`, run in `build/` |
+| **Output**       | `build/xcelium.d/`, the library holding the snapshot                                                                   |
+| **Debug output** | `build/build.log`, Xcelium's log of the build. Kept, and cached, only in a run with `--debug`                          |
+| **Prechecks**    | `xrun` on `PATH`                                                                                                       |
+| **Key tools**    | `xcelium`, by the version `xrun -version` prints                                                                       |
+| **Passes when**  | `xrun` exits 0, and `build/xcelium.d/` and `build/build.log` exist                                                     |
 
 The arguments between `-l build.log` and `-f`, in order:
 
@@ -37,7 +37,7 @@ The arguments between `-l build.log` and `-f`, in order:
 
 Each source in `dut.dpi` comes after the filelist, before `-top`: `xrun` compiles the C and C++ sources it is given with the design.
 
-`-elaborate` stops after elaboration, so nothing is simulated. `-licqueue` waits for a licence rather than failing. DPI C++, in the filelist or from `dut.dpi`, is compiled here, by Xcelium's bundled `g++`. doris puts `/usr/lib64` and `/lib64` in front of `LD_LIBRARY_PATH`, where they exist, so the DPI code links against the host's system libraries.
+`-elaborate` stops after elaboration, so nothing is simulated. doris adds `-licqueue`, which has `xrun` wait for a licence, only with `licences.wait = tool` (see [Waiting for licences](../running/index.md#waiting-for-licences)). DPI C++, in the filelist or from `dut.dpi`, is compiled here, by Xcelium's bundled `g++`. doris puts `/usr/lib64` and `/lib64` in front of `LD_LIBRARY_PATH`, where they exist, so the DPI code links against the host's system libraries.
 
 `-access +r` gives read access to every object, which the run needs to [record waves](run.md#waves). The `-access` and `-defparam` arguments, and `dut.dpi` sources, have unit tests only: they have not yet been run in a real Xcelium.
 

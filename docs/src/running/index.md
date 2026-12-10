@@ -226,7 +226,29 @@ doris run lint --set pools.threads=8 --set pools.memory=32G
 
 `-j` still limits the steps running at once, whatever they hold. With the defaults it and `threads` are both the number of CPU threads, so `threads` is the one that holds a run back.
 
-A commercial tool's pool defaults to one licence per CPU thread, and to 16 on a machine with more, so a large machine does not take every licence a site has. Set it to what the site allows. With `unlimited` a pool limits nothing. Xcelium and IMC are run with `-licqueue`, and then wait in the licence server's queue. AscentLint waits for a licence if its options give `-wait_license`, as those of `lowrisc:lint:common` do.
+A commercial tool's pool defaults to one licence per CPU thread, and to 16 on a machine with more, so a large machine does not take every licence a site has. Set it to what the site allows. With `unlimited` a pool limits nothing.
+
+### Waiting for licences
+
+A pool only counts the licences one run asks for. Other people, CI and other runs take licences from the same server, so a step can hold its pool's licence and still get none. What happens then is the setting `licences.wait`:
+
+| `licences.wait`  | A step whose tool gets no licence                                                                                                                                                                                    |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `doris`, default | Ends, gives back everything it holds, and is started again later. Meanwhile other steps that are ready run in its place: an open-source tool's, one that needs no licence, or another tool's whose licences are free |
+| `tool`           | Waits in the licence server's queue, as the tool's own option makes it: Xcelium's and IMC's `-licqueue`, AscentLint's `-wait_license`. It holds its place, its threads and its memory while it waits                 |
+| `fail`           | Ends with a `setup error` at once                                                                                                                                                                                    |
+
+- **A tool's plugin says how it reports no licence**: for the tools built in, FlexNet's error -4, `Licensed number of users already reached`, in the tool's output or its log. Other licensing errors, such as a licence server that can't be reached, are not waited out. The step ends as it otherwise would, since someone has to look at it.
+- **The tool's own queueing option is doris's to give.** With `doris` and `fail` it is taken out of the tool's command wherever it comes from, the flow config's `args` or a core's options, and with `tool` it is added. It is not part of the cache key.
+- **Each wait is twice the one before**: `licences.retry` at first, 30 seconds, then 1 minute, and so on up to `licences.retry_max`, 5 minutes. The run prints a `[ wait  ]` line each time, with what the tool said.
+- **A step that has gone without a licence for `licences.timeout`**, an hour, is given up on. It ends with a `setup error` that says so: `no licence free: ...; gave up after 1h 2m without one, over 14 tries (licences.timeout)`. That says nothing about the design, and is never cached.
+- **A step is started again from the start.** Its working directory is emptied first, as for any run of it, so nothing the run that got no licence left behind is seen. A cache unit keeps the children that are done, and starts again at the one that got no licence.
+- **The time it spends getting no licence is not its own time**, nor its `WAITED` time. Each step's [metrics](#metrics) have how many times it got no licence and how long that took, and the run's summary has the totals.
+
+```sh
+doris run testrig --set licences.wait=tool        # this run: let xrun queue
+doris run lint --set licences.timeout=10m          # give up sooner
+```
 
 ### Enforcing what a step holds
 
@@ -298,7 +320,7 @@ The first line has the totals: the time the run took, the time of the steps that
 | `MEMORY` | The most memory the step had at once, every process together, page cache included. What was used, not what the step held. Marked `*` if the step was not [measured](#measuring-steps): then it is the largest process alone |
 | `HELD`   | What it held from the resource pools                                                                                                                                                                                        |
 
-A second table has a row for each pool a step held some of: its size, the most held at once, how many steps held some of it, and how long steps waited for it in all. The last line is the same total for `-j`. Long waits for a pool, with a peak at its size, mean the pool is what limits the run.
+A second table has a row for each pool a step held some of: its size, the most held at once, how many steps held some of it, and how long steps waited for it in all. The next line is the same total for `-j`. Long waits for a pool, with a peak at its size, mean the pool is what limits the run. If any step got no licence, a last line says how many times, and how long the steps waited for one in all (see [Waiting for licences](#waiting-for-licences)). That is the licence server's contention, not a slow step.
 
 ### Measuring steps
 
