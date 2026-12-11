@@ -109,16 +109,20 @@ Some steps hold an amount that depends on the pool's size. A step that takes eve
 
 ## Events
 
-`GET /v1/events` answers with the status, then a line for each change as it happens, until the run ends. Each line is a JSON object ([NDJSON](https://github.com/ndjson/ndjson-spec)):
+`GET /v1/events` answers with the status, then a line for each change as it happens, each batch of changes followed by the status they led to, until the run ends. Each line is a JSON object ([NDJSON](https://github.com/ndjson/ndjson-spec)):
 
 ```json
 {"event": "status", "schema": "dv/control-status/1", "state": "running", ...}
 {"event": "step", "job": "aes@xcelium", "step": "run", "phase": "running", "at": "2026-12-09T10:00:01.250Z"}
+{"event": "status", "schema": "dv/control-status/1", "state": "running", ...}
 {"event": "limits", "generation": 2, "limits": {"jobs.max": 8}, "pools": {"xcelium": {"size": 3}, ...}}
+{"event": "status", "schema": "dv/control-status/1", "state": "running", "generation": 2, ...}
+...
+{"event": "status", "schema": "dv/control-status/1", "state": "ended", ...}
 {"event": "ended", "at": "2026-12-09T10:42:13.017Z"}
 ```
 
-- **The status comes first**, and every change after it follows, so a client that keeps the status and applies each event is never out of date.
+- **The status comes first, and again after each batch of changes**, the whole of it, as `GET /v1/status` gives it, with `"event": "status"`. A client that keeps the latest status is never out of date, and never has to work out from a `step` event which count to take one from. The `step` and `limits` events say what changed, for a client that shows or logs it. The last status, with `"state": "ended"`, comes just before `ended`.
 - **A `step` event is sent each time a step's phase changes**, as the scheduler sees it between one decision and the next. A step that moves on twice within one decision has one event, for where it ended up. No event is sent for steps that are still queued from the start.
 - **A `limits` event has every limit and pool size after a change**, with the change's generation.
 - **A client that falls about a thousand lines behind is dropped**: its stream ends without `ended`. It can start again from a new status.

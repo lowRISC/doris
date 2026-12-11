@@ -462,19 +462,16 @@ impl Control {
     }
 
     /// Publish the status, and send `events` to every client following
-    /// them, at once: a client that starts to follow sees a status, and
-    /// then every event after it.
+    /// them, with the status after them, at once: a client that starts to
+    /// follow sees a status, then every event after it, and after each
+    /// batch of events the status they led to.
     pub fn publish(&self, status: Value, events: &[Value]) {
         let mut inner = lock(&self.inner);
-        inner.status = Some(status);
-        for event in events {
-            let line: Arc<str> = Arc::from(format!("{event}\n"));
-            inner.followers.retain(|f| match f.try_send(line.clone()) {
-                Ok(()) => true,
-                // Too far behind, or gone: dropped.
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
-            });
+        if !events.is_empty() {
+            let lines = events.iter().cloned().chain([status_event(&status)]);
+            send(&mut inner, lines);
         }
+        inner.status = Some(status);
     }
 
     /// The run has ended: publish its last status, end every client's
@@ -482,14 +479,37 @@ impl Control {
     pub fn end(&self, status: Value) {
         let at = now();
         let ended = json!({ "event": "ended", "at": at });
-        self.publish(status, &[ended]);
         let mut inner = lock(&self.inner);
+        send(&mut inner, [status_event(&status), ended]);
+        inner.status = Some(status);
         inner.ended = Some(at);
         inner.followers.clear();
         inner.wake = None;
         for r in inner.requests.drain(..) {
             r.answer(Reply::error(503, "the run has ended"));
         }
+    }
+}
+
+/// A status as an event line: the status, with `"event": "status"` first.
+fn status_event(status: &Value) -> Value {
+    let mut event = Map::new();
+    event.insert("event".to_owned(), json!("status"));
+    if let Value::Object(status) = status {
+        event.extend(status.clone());
+    }
+    Value::Object(event)
+}
+
+/// Send each of `lines` to every client following the events.
+fn send(inner: &mut Inner, lines: impl IntoIterator<Item = Value>) {
+    for line in lines {
+        let line: Arc<str> = Arc::from(format!("{line}\n"));
+        inner.followers.retain(|f| match f.try_send(line.clone()) {
+            Ok(()) => true,
+            // Too far behind, or gone: dropped.
+            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+        });
     }
 }
 
@@ -643,13 +663,11 @@ fn put(body: Value, inner: &Mutex<Inner>) -> Reply {
 fn follow(mut stream: LocalStream, inner: &Mutex<Inner>) -> io::Result<()> {
     let (first, rx, ended) = {
         let mut inner = lock(inner);
-        let Some(Value::Object(status)) = &inner.status else {
+        let Some(status) = &inner.status else {
             drop(inner);
             return write_reply(&mut stream, &Reply::error(503, "the run has not started"));
         };
-        let mut first = Map::new();
-        first.insert("event".to_owned(), json!("status"));
-        first.extend(status.clone());
+        let first = status_event(status);
         let ended = inner.ended.clone();
         let rx = match ended {
             Some(_) => None,
@@ -659,7 +677,7 @@ fn follow(mut stream: LocalStream, inner: &Mutex<Inner>) -> io::Result<()> {
                 Some(rx)
             }
         };
-        (Value::Object(first), rx, ended)
+        (first, rx, ended)
     };
     write!(
         stream,
