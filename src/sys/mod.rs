@@ -148,7 +148,16 @@ mod tests {
         assert!(!lock(&b, LockKind::Exclusive, false).unwrap());
         assert!(!lock(&b, LockKind::Shared, false).unwrap());
         drop(a);
-        assert!(lock(&b, LockKind::Shared, false).unwrap());
+        // A process another test is starting may hold a copy of `a`'s
+        // descriptor, and with it the lock, until it execs.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !lock(&b, LockKind::Shared, false).unwrap() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the lock was never let go"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         let c = open();
         assert!(lock(&c, LockKind::Shared, false).unwrap());
         drop((b, c));
