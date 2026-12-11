@@ -1169,6 +1169,7 @@ pub fn run(
     on_done: &mut dyn FnMut(usize, &[StepReport]),
 ) -> Run {
     let max_steps = limits.steps.max(1);
+    warn_dropped_queue_args(ui, jobs, limits.licences.wait);
     // Asked once: whether systemd answers is the same for every step.
     let cgroups = crate::enforce::cgroups(limits.enforce, limits.measure);
     let mut nodes: Vec<Node> = Vec::new();
@@ -1391,10 +1392,15 @@ pub fn run(
                 });
             }
             shown.update(jobs, &nodes, &state, &track, t0.elapsed(), false);
-            // The soonest a step that got no licence may start again.
+            // The soonest a step that got no licence may start again. A wait
+            // that is up is not counted: such a step is ready, and if it is
+            // still parked it waits for a step to end like any other, or
+            // the wait below would not block and the loop would spin.
+            let now = Instant::now();
             let next_retry = (0..n)
                 .filter(|&i| matches!(state[i], State::Parked(_)))
                 .filter_map(|i| track[i].retry_at)
+                .filter(|&at| at > now)
                 .min();
             if running == 0 {
                 // Nothing is running, but a step waits to try for a licence
@@ -1904,6 +1910,56 @@ fn run_exec(
 /// The licensing of each tool an invocation runs that needs a licence.
 fn licensing(inv: &Invocation) -> impl Iterator<Item = &crate::tools::Licensing> {
     inv.tools.iter().filter_map(|t| t.0.licensing())
+}
+
+/// A tool's queueing arguments that `jobs` give it but that are taken out
+/// because the tool is not the one to wait, as `(program, argument)`. No
+/// plugin gives them, so they come from the project or the command line.
+fn dropped_queue_args(jobs: &[JobSteps], wait: LicenceWait) -> BTreeSet<(String, String)> {
+    fn walk(s: &Step, found: &mut BTreeSet<(String, String)>) {
+        match &s.action {
+            Action::Unit(children) | Action::Group(children) => {
+                children.iter().for_each(|c| walk(c, found));
+            }
+            _ => {
+                for (_, inv) in s.parts() {
+                    for q in licensing(inv).flat_map(|l| &l.queue_args) {
+                        let given = inv
+                            .args
+                            .iter()
+                            .any(|a| matches!(a, Arg::Lit(t) if t.as_os_str() == q.as_str()));
+                        if given {
+                            found.insert((program_name(inv), q.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut found = BTreeSet::new();
+    if wait != LicenceWait::Tool {
+        for job in jobs {
+            job.steps.iter().for_each(|s| walk(s, &mut found));
+        }
+    }
+    found
+}
+
+/// Says once for each tool and argument what `dropped_queue_args` finds,
+/// so that an argument someone gave is not lost without a word.
+fn warn_dropped_queue_args(ui: &Ui, jobs: &[JobSteps], wait: LicenceWait) {
+    let instead = match wait {
+        LicenceWait::Fail => "a step that gets no licence fails at once",
+        _ => "doris waits for the licence instead",
+    };
+    for (program, arg) in dropped_queue_args(jobs, wait) {
+        ui.warning(&format!(
+            "`{program}` is run without `{arg}`, which it was given: licences.wait \
+             is `{}`, so {instead}. Set licences.wait=tool for the tool to queue \
+             for its licence itself",
+            wait.label()
+        ));
+    }
 }
 
 /// What says a tool of `step` got no licence, if anything does: the first
@@ -4894,6 +4950,35 @@ mod run_tests {
         let out = root.join("work/s/out.txt");
         assert_eq!(fs::read_to_string(out).unwrap(), "-x --queue\n");
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_queueing_argument_that_is_taken_out_is_found_to_warn_of() {
+        let root = tmp("licence-dropped");
+        let step = no_licence_at_first(&root, "s", 0);
+        let unit = Step::unit("unit", root.join("work/u"), vec![step]);
+        let steps = [unit];
+        let jobs = [JobSteps {
+            label: "j",
+            steps: &steps,
+        }];
+        let dropped = |wait| {
+            dropped_queue_args(&jobs, wait)
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        let found = vec![("sh".to_owned(), "--queue".to_owned())];
+        assert_eq!(dropped(LicenceWait::Doris), found);
+        assert_eq!(dropped(LicenceWait::Fail), found);
+        // Given to the tool, so nothing to say.
+        assert!(dropped(LicenceWait::Tool).is_empty());
+        // A step that doesn't give the argument has nothing to say either.
+        let plain = [licensed(&root, "j", "other", 1)];
+        let jobs = [JobSteps {
+            label: "j",
+            steps: &plain,
+        }];
+        assert!(dropped_queue_args(&jobs, LicenceWait::Doris).is_empty());
     }
 
     #[test]
