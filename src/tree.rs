@@ -149,8 +149,7 @@ pub fn copy_path(from: &Path, to: &Path) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     if meta.file_type().is_symlink() {
-        crate::sys::symlink(&fs::read_link(from)?, to)
-            .with_context(|| format!("linking {}", to.display()))?;
+        crate::sys::copy_symlink(from, to).with_context(|| format!("linking {}", to.display()))?;
     } else if meta.is_dir() {
         fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
         for e in entries(from)? {
@@ -287,6 +286,31 @@ mod tests {
             hash_path(&d.join("a/sub")).unwrap(),
             hash_path(&d.join("a/sub/f")).unwrap()
         );
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_link_copied_before_its_target_keeps_its_kind() {
+        let d = tmp("link-order");
+        fs::create_dir_all(d.join("a/zdir")).unwrap();
+        fs::write(d.join("a/zdir/f"), "one").unwrap();
+        // `alink` sorts before `zdir`, so it is copied while `b/zdir` is
+        // not there yet. Windows makes a symlink only with Developer Mode on.
+        if let Err(e) = crate::sys::symlink(Path::new("zdir"), &d.join("a/alink")) {
+            if !cfg!(windows) {
+                panic!("{e}");
+            }
+            fs::remove_dir_all(d).unwrap();
+            return;
+        }
+        copy_path(&d.join("a"), &d.join("b")).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTypeExt;
+            let kind = fs::symlink_metadata(d.join("b/alink")).unwrap().file_type();
+            assert!(kind.is_symlink_dir());
+        }
+        assert_eq!(fs::read_to_string(d.join("b/alink/f")).unwrap(), "one");
         fs::remove_dir_all(d).unwrap();
     }
 
