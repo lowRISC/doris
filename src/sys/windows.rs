@@ -566,7 +566,22 @@ fn plain(path: &Path) -> Option<PathBuf> {
 /// administrator.
 pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     let resolved = link.parent().unwrap_or(Path::new(".")).join(target);
-    let made = match resolved.is_dir() {
+    make_symlink(target, link, resolved.is_dir())
+}
+
+/// Copy the symlink at `from` to `to`, as the same kind of link. What it
+/// points at counts for nothing, so a copy made before its target is, or
+/// of a link that dangles, keeps its kind.
+pub fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::fs::FileTypeExt;
+    let dir = std::fs::symlink_metadata(from)?
+        .file_type()
+        .is_symlink_dir();
+    make_symlink(&std::fs::read_link(from)?, to, dir)
+}
+
+fn make_symlink(target: &Path, link: &Path, dir: bool) -> io::Result<()> {
+    let made = match dir {
         true => std::os::windows::fs::symlink_dir(target, link),
         false => std::os::windows::fs::symlink_file(target, link),
     };

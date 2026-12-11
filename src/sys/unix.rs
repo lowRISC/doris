@@ -270,6 +270,11 @@ pub fn symlink(target: &Path, link: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(target, link)
 }
 
+/// Copy the symlink at `from` to `to`.
+pub fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    symlink(&std::fs::read_link(from)?, to)
+}
+
 /// A path's bytes. On Unix the separator is already `/`.
 pub fn path_bytes(path: &Path) -> Vec<u8> {
     path.as_os_str().as_bytes().to_vec()
