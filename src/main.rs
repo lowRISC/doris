@@ -2006,7 +2006,7 @@ fn step_tree(ui: &Ui, steps: &[Step], statuses: &[CacheStatus]) -> Vec<Node> {
 /// What one part of a step holds, and the tool it runs, for `plan`.
 fn part_holds(inv: &step::Invocation) -> String {
     let all = exec::cpus() as u64;
-    let mut holds = vec![format!("threads={}", inv.granted(all).clamp(1, all.max(1)))];
+    let mut holds = vec![format!("threads={}", inv.granted(all))];
     holds.extend(
         inv.resources
             .iter()
@@ -2643,7 +2643,7 @@ fn step_totals(jobs: &[&dyn Job], taken: &BTreeMap<(String, &str), u64>) -> Vec<
                 for (svc, inv) in s.parts() {
                     let key = svc.map_or(s.name.clone(), |svc| format!("{}.{svc}", s.name));
                     let held = match pool {
-                        step::THREADS => Some(inv.granted(all).clamp(1, all.max(1))),
+                        step::THREADS => Some(inv.granted(all)),
                         _ => inv.resources.iter().find(|(p, _)| p == pool).map(|p| p.1),
                     };
                     // The part's value is under its tool's key, or its own.

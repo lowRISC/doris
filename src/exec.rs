@@ -139,10 +139,7 @@ fn parts(step: &Step, all_threads: u64, measured: Option<&Measured>) -> Vec<Part
         .enumerate()
         .map(|(i, (svc, inv))| {
             let mut held: BTreeMap<String, u64> = inv.resources.iter().cloned().collect();
-            held.insert(
-                crate::step::THREADS.to_owned(),
-                inv.granted(all_threads).clamp(1, all_threads.max(1)),
-            );
+            held.insert(crate::step::THREADS.to_owned(), inv.granted(all_threads));
             Part {
                 service: svc.map(str::to_owned),
                 tool: inv.tool_name().map(str::to_owned),
@@ -5075,6 +5072,23 @@ mod run_tests {
         let all = Step::exec("build", root.join("b"), sh("true").threads(Threads::All));
         assert_eq!(limits.needs(&all)[THREADS], 8);
         assert_eq!(limits.fits(&all)[THREADS], 1);
+        fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn a_step_is_given_the_threads_it_holds_when_the_pool_shrinks() {
+        let root = tmp("shrunk");
+        let mut limits = pool(8);
+        limits.pools.insert(THREADS.to_owned(), 8);
+        let inv = sh("true").threads(Threads::Count(8));
+        let step = Step::exec("sim", root.join("s"), inv.clone());
+        assert_eq!(limits.needs(&step)[THREADS], 8);
+        assert_eq!(inv.granted(limits.threads()), 8);
+        // Asked for eight, with one in the pool, it holds one and its
+        // command is told one, not eight.
+        limits.pools.insert(THREADS.to_owned(), 1);
+        assert_eq!(limits.needs(&step)[THREADS], 1);
+        assert_eq!(inv.granted(limits.threads()), 1);
         fs::remove_dir_all(root).ok();
     }
 }
