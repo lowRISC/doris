@@ -6,6 +6,7 @@ mod cache;
 mod clean;
 mod compat;
 mod config;
+mod control;
 mod cores;
 mod enforce;
 mod exec;
@@ -126,6 +127,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: MeasurementsCmd,
     },
+    /// Read the status of a `doris run` that serves a control socket, or
+    /// change its step limit and pool sizes while it runs.
+    Control(ControlArgs),
 }
 
 #[derive(clap::Args)]
@@ -425,6 +429,30 @@ enum MeasurementsCmd {
 }
 
 #[derive(clap::Args)]
+struct ControlArgs {
+    #[command(subcommand)]
+    cmd: ControlCmd,
+    /// The run's socket. The setting `control.socket` if not given.
+    #[arg(long, value_name = "PATH", global = true)]
+    socket: Option<PathBuf>,
+}
+
+#[derive(Subcommand)]
+enum ControlCmd {
+    /// Print the run's status, as JSON.
+    Status,
+    /// Print the run's status, then each change as it happens, as a JSON
+    /// object per line, until the run ends.
+    Events,
+    /// Change the step limit or pool sizes, all at once or not at all, as
+    /// `jobs.max=N` or `pools.NAME=N`. A site's `limits` still apply.
+    Set {
+        #[arg(required = true, value_name = "KEY=VALUE")]
+        values: Vec<String>,
+    },
+}
+
+#[derive(clap::Args)]
 #[command(args_conflicts_with_subcommands = true)]
 struct GcArgs {
     #[command(subcommand)]
@@ -541,6 +569,7 @@ fn real_main() -> Result<ExitCode> {
     let cmd = match cli.cmd {
         Cmd::Gc(args) => return gc(args, &settings),
         Cmd::Settings => return Ok(print_settings(&settings)),
+        Cmd::Control(args) => return control_cmd(args, &settings),
         Cmd::Measurements { cmd } => return measurements_cmd(cmd, &settings),
         // The runs are in the cache too. A checkout, if there is one, only
         // adds its latest results and picks its runs out, so its configs are
@@ -581,7 +610,7 @@ fn real_main() -> Result<ExitCode> {
 
 fn command(ui: &Ui, repo: &Repo, cmd: Cmd, settings: &settings::Settings) -> Result<ExitCode> {
     match cmd {
-        Cmd::Validate | Cmd::Gc(_) | Cmd::Settings | Cmd::Measurements { .. } => {
+        Cmd::Validate | Cmd::Gc(_) | Cmd::Settings | Cmd::Measurements { .. } | Cmd::Control(_) => {
             unreachable!("handled before the repo is used")
         }
         Cmd::Flows(args) => {
@@ -1185,6 +1214,45 @@ fn limits(repo: &Repo, settings: &settings::Settings) -> exec::Limits {
         };
     }
     limits
+}
+
+/// `doris control`: a request to a running `doris run`, with its answer
+/// printed as it is.
+fn control_cmd(args: ControlArgs, settings: &settings::Settings) -> Result<ExitCode> {
+    let Some(socket) = args.socket.or_else(|| settings.control_socket.clone()) else {
+        bail!("no control socket: give `--socket PATH`, or set `control.socket`");
+    };
+    let (code, body) = match args.cmd {
+        ControlCmd::Status => control::request(&socket, "GET", "/v1/status", None)?,
+        ControlCmd::Events => {
+            let code = control::follow_events(&socket, &mut std::io::stdout())?;
+            return Ok(match code {
+                200 => Exit::Ok,
+                _ => Exit::CannotRun,
+            }
+            .into());
+        }
+        ControlCmd::Set { values } => {
+            let mut body = serde_json::Map::new();
+            for value in values {
+                let (key, value) = value
+                    .split_once('=')
+                    .with_context(|| format!("`{value}` is not KEY=VALUE"))?;
+                body.insert(key.to_owned(), value.into());
+            }
+            let body = serde_json::Value::Object(body);
+            control::request(&socket, "PUT", "/v1/limits", Some(&body))?
+        }
+    };
+    if code == 200 {
+        print!("{body}");
+        return Ok(Exit::Ok.into());
+    }
+    let error = serde_json::from_str::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v["error"].as_str().map(str::to_owned))
+        .unwrap_or(body);
+    bail!("{}: {code}: {}", socket.display(), error.trim_end())
 }
 
 /// `doris settings`: every setting, its value, and where it came from.
@@ -1938,7 +2006,7 @@ fn step_tree(ui: &Ui, steps: &[Step], statuses: &[CacheStatus]) -> Vec<Node> {
 /// What one part of a step holds, and the tool it runs, for `plan`.
 fn part_holds(inv: &step::Invocation) -> String {
     let all = exec::cpus() as u64;
-    let mut holds = vec![format!("threads={}", inv.granted(all).clamp(1, all.max(1)))];
+    let mut holds = vec![format!("threads={}", inv.granted(all))];
     holds.extend(
         inv.resources
             .iter()
@@ -2131,6 +2199,13 @@ fn run(ui: &Ui, repo: &Repo, args: &RunArgs, settings: &settings::Settings) -> R
         );
     }
 
+    // Served before the job locks are taken, so a socket that can't be
+    // served ends the run before it waits for anything.
+    let control = match &settings.control_socket {
+        Some(path) => Some(control::Control::bind(path, settings.ceilings.clone())?),
+        None => None,
+    };
+
     // Each job's working directory is this run's until it ends. A job that
     // another run in this checkout holds is waited for; other jobs run
     // alongside it. This comes before the interrupt handler, so Ctrl-C
@@ -2212,7 +2287,14 @@ fn run(ui: &Ui, repo: &Repo, args: &RunArgs, settings: &settings::Settings) -> R
             }
         }
     };
-    let ran = exec::run(ui, &graphs, &limits, Some(&cache), &mut finish);
+    let ran = exec::run_steered(
+        ui,
+        &graphs,
+        &limits,
+        Some(&cache),
+        control.as_ref(),
+        &mut finish,
+    );
     if let Some(e) = unwritten {
         return Err(e);
     }
@@ -2561,7 +2643,7 @@ fn step_totals(jobs: &[&dyn Job], taken: &BTreeMap<(String, &str), u64>) -> Vec<
                 for (svc, inv) in s.parts() {
                     let key = svc.map_or(s.name.clone(), |svc| format!("{}.{svc}", s.name));
                     let held = match pool {
-                        step::THREADS => Some(inv.granted(all).clamp(1, all.max(1))),
+                        step::THREADS => Some(inv.granted(all)),
                         _ => inv.resources.iter().find(|(p, _)| p == pool).map(|p| p.1),
                     };
                     // The part's value is under its tool's key, or its own.

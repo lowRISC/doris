@@ -273,13 +273,16 @@ impl Invocation {
         self
     }
 
-    /// The threads the process is given, where `all` is as many as a step
-    /// can have.
+    /// The threads the process is given, and holds, where `all` is as many
+    /// as a step can have: what it asks for, but at least one, and no more
+    /// than `all`. A process that asks for more than the pool has, or than
+    /// the machine has, runs with less, as one that takes every thread does.
     pub fn granted(&self, all: u64) -> u64 {
-        match self.threads {
+        let asked = match self.threads {
             Threads::Count(n) => u64::from(n),
             Threads::All => all,
-        }
+        };
+        asked.clamp(1, all.max(1))
     }
 
     /// Declare a tool the invocation uses. See [`Invocation::tools`].
