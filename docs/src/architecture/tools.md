@@ -176,18 +176,18 @@ Options are keyed by step because one tool can be used in two steps, with differ
 
 An **invocation** is one program and everything doris must do to start it. It is all a plugin hands back, so a plugin never starts a process and never sees the machine.
 
-| Field             | Meaning                                                                                                                                               |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `program`, `args` | The command. An argument is text, a named port or the thread count, the last two filled in when the step starts                                       |
-| `env`             | Variables set for the program, on top of the whole host environment                                                                                   |
-| `cwd`             | The working directory. Default: the step's directory                                                                                                  |
-| `stage`           | Work done just before the program starts: make a directory, make a symlink, or copy a source tree                                                     |
-| `needs`           | Programs the command runs itself, such as the compiler a Makefile calls. Checked on `PATH` like `program`                                             |
-| `host_env`        | Variables worked out on the host when the program starts, such as a library path. The request is keyed, not the answer                                |
-| `tools`           | The tools the invocation uses. The version each one's `probe` reports is keyed, and so is each variable of its `key_env`                              |
-| `resources`       | What the program holds from a [resource pool](../running/index.md#resource-pools) while it runs, such as one `xcelium` licence. Not keyed             |
-| `threads`         | The CPU threads the program uses: a count, one by default, or every thread of the pool. An argument can stand for the count it is given. Not keyed    |
-| `prechecks`       | [Conditions](steps.md#prechecks) the program needs of the machine, checked before any step of the run starts, such as a variable being set. Not keyed |
+| Field             | Meaning                                                                                                                                                                                   |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `program`, `args` | The command. An argument is text, a named port or the thread count, the last two filled in when the step starts                                                                           |
+| `env`             | Variables set for the program, on top of the whole host environment                                                                                                                       |
+| `cwd`             | The working directory. Default: the step's directory                                                                                                                                      |
+| `stage`           | Work done just before the program starts: make a directory, make a symlink, or copy a source tree                                                                                         |
+| `needs`           | Programs the command runs itself, such as the compiler a Makefile calls. Checked on `PATH` like `program`                                                                                 |
+| `host_env`        | Variables worked out on the host when the program starts, such as a library path. The request is keyed, not the answer                                                                    |
+| `tools`           | The tools the invocation uses. The version each one's `probe` reports is keyed, and so is each variable of its `key_env`                                                                  |
+| `resources`       | What the program holds from a [resource pool](../running/index.md#resource-pools) while it runs, such as one `xcelium` licence. Not keyed                                                 |
+| `threads`         | The CPU threads the program uses: a count, one by default, or every thread of the pool. It is given no more than the pool has. An argument can stand for the count it is given. Not keyed |
+| `prechecks`       | [Conditions](steps.md#prechecks) the program needs of the machine, checked before any step of the run starts, such as a variable being set. Not keyed                                     |
 
 **Planning never runs a command or reads the environment.** Anything that depends on the machine is declared: a `host_env` variable, a port, or a tool whose version is wanted. The executor answers when the step starts, and the cache asks each tool's `probe` when it works out a step's key. This is what makes a plan repeatable and a cache key the same on every machine.
 
