@@ -11,8 +11,6 @@
 
 use std::fs::{self, File};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -67,22 +65,22 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
 /// are left out; of the mode, only whether a file is executable counts.
 fn feed(h: &mut Hasher, path: &Path, rel: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path).with_context(|| format!("reading {}", path.display()))?;
-    let name = rel.as_os_str().as_bytes();
+    let name = crate::sys::path_bytes(rel);
     if meta.file_type().is_symlink() {
         h.field("link");
-        h.field(name);
-        h.field(fs::read_link(path)?.as_os_str().as_bytes());
+        h.field(&name);
+        h.field(crate::sys::path_bytes(&fs::read_link(path)?));
     } else if meta.is_dir() {
         h.field("dir");
-        h.field(name);
+        h.field(&name);
         for e in entries(path)? {
             let child = rel.join(e.file_name().expect("a directory entry has a name"));
             feed(h, &e, &child)?;
         }
     } else {
-        let exec = meta.permissions().mode() & 0o111 != 0;
+        let exec = crate::sys::has_exec_bit(&meta);
         h.field(if exec { "exec" } else { "file" });
-        h.field(name);
+        h.field(&name);
         h.field(hash_file(path)?);
     }
     Ok(())
@@ -117,7 +115,7 @@ fn git_files(dir: &Path) -> Option<Vec<PathBuf>> {
         .stdout
         .split(|b| *b == 0)
         .filter(|p| !p.is_empty())
-        .map(|p| PathBuf::from(std::ffi::OsStr::from_bytes(p)))
+        .map(crate::sys::path_from_bytes)
         // A tracked file that has been deleted is still listed.
         .filter(|p| fs::symlink_metadata(dir.join(p)).is_ok())
         .collect();
@@ -151,8 +149,7 @@ pub fn copy_path(from: &Path, to: &Path) -> Result<()> {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     if meta.file_type().is_symlink() {
-        std::os::unix::fs::symlink(fs::read_link(from)?, to)
-            .with_context(|| format!("linking {}", to.display()))?;
+        crate::sys::copy_symlink(from, to).with_context(|| format!("linking {}", to.display()))?;
     } else if meta.is_dir() {
         fs::create_dir_all(to).with_context(|| format!("creating {}", to.display()))?;
         for e in entries(from)? {
@@ -224,7 +221,9 @@ pub fn size(path: &Path) -> u64 {
 }
 
 /// `path` as seen from the directory `base`, both absolute and free of `.`
-/// and `..`. Nothing on disk is looked at.
+/// and `..`. Nothing on disk is looked at. A relative result has its parts
+/// joined with `/` on every OS, as it is passed to tools and written into
+/// files.
 pub fn relative_to(path: &Path, base: &Path) -> PathBuf {
     let p: Vec<_> = path.components().collect();
     let b: Vec<_> = base.components().collect();
@@ -238,6 +237,10 @@ pub fn relative_to(path: &Path, base: &Path) -> PathBuf {
     }
     if out.as_os_str().is_empty() {
         out.push(".");
+    }
+    // On Windows `push` joins with `\`.
+    if cfg!(windows) && out.is_relative() {
+        out = PathBuf::from(crate::sys::slashed(&out));
     }
     out
 }
@@ -259,10 +262,21 @@ mod tests {
         fs::create_dir_all(d.join("a/sub")).unwrap();
         fs::write(d.join("a/sub/f"), "one").unwrap();
         fs::create_dir_all(d.join("a/empty")).unwrap();
-        std::os::unix::fs::symlink("sub/f", d.join("a/link")).unwrap();
+        // Windows makes a symlink only with Developer Mode on.
+        let linked = match crate::sys::symlink(&Path::new("sub").join("f"), &d.join("a/link")) {
+            Ok(()) => true,
+            Err(e) => {
+                if !cfg!(windows) {
+                    panic!("{e}");
+                }
+                false
+            }
+        };
         copy_path(&d.join("a"), &d.join("b")).unwrap();
         assert!(d.join("b/empty").is_dir());
-        assert!(fs::symlink_metadata(d.join("b/link")).unwrap().is_symlink());
+        if linked {
+            assert!(fs::symlink_metadata(d.join("b/link")).unwrap().is_symlink());
+        }
         let a = hash_path(&d.join("a")).unwrap();
         assert_eq!(a, hash_path(&d.join("b")).unwrap());
         fs::write(d.join("b/sub/f"), "two").unwrap();
@@ -272,6 +286,31 @@ mod tests {
             hash_path(&d.join("a/sub")).unwrap(),
             hash_path(&d.join("a/sub/f")).unwrap()
         );
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_link_copied_before_its_target_keeps_its_kind() {
+        let d = tmp("link-order");
+        fs::create_dir_all(d.join("a/zdir")).unwrap();
+        fs::write(d.join("a/zdir/f"), "one").unwrap();
+        // `alink` sorts before `zdir`, so it is copied while `b/zdir` is
+        // not there yet. Windows makes a symlink only with Developer Mode on.
+        if let Err(e) = crate::sys::symlink(Path::new("zdir"), &d.join("a/alink")) {
+            if !cfg!(windows) {
+                panic!("{e}");
+            }
+            fs::remove_dir_all(d).unwrap();
+            return;
+        }
+        copy_path(&d.join("a"), &d.join("b")).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTypeExt;
+            let kind = fs::symlink_metadata(d.join("b/alink")).unwrap().file_type();
+            assert!(kind.is_symlink_dir());
+        }
+        assert_eq!(fs::read_to_string(d.join("b/alink/f")).unwrap(), "one");
         fs::remove_dir_all(d).unwrap();
     }
 

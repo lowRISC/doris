@@ -169,15 +169,13 @@ fn replace_path(text: &str, path: &Path, token: &str) -> String {
     out
 }
 
-/// The per-user cache directory: `$XDG_CACHE_HOME/doris` or `~/.cache/doris`.
+/// The per-user cache directory: `$XDG_CACHE_HOME/doris`, or otherwise
+/// `~/.cache/doris` on Linux and macOS and `%LOCALAPPDATA%\doris` on Windows.
 pub fn default_dir() -> Result<PathBuf> {
-    let base = match std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-        Some(dir) => PathBuf::from(dir),
-        None => PathBuf::from(
-            std::env::var_os("HOME").context("neither XDG_CACHE_HOME nor HOME is set")?,
-        )
-        .join(".cache"),
-    };
+    let base = crate::sys::cache_home().with_context(|| match cfg!(windows) {
+        true => "neither XDG_CACHE_HOME nor LOCALAPPDATA is set",
+        false => "neither XDG_CACHE_HOME nor HOME is set",
+    })?;
     Ok(base.join("doris"))
 }
 
@@ -627,8 +625,10 @@ mod tests {
 
     /// A tool whose version is what `echo` is told to print.
     /// A third, if set, is the hash of the plugin it comes from.
+    #[cfg(unix)]
     struct Echo(&'static str, Vec<String>, Option<&'static str>);
 
+    #[cfg(unix)]
     impl Echo {
         fn new(version: &'static str, key_env: &[&str]) -> Echo {
             Echo(
@@ -639,6 +639,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Tool for Echo {
         fn name(&self) -> &str {
             "echo"
@@ -658,6 +659,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Runs `sh`, `echo`, `true` and `false`, which Windows does not have.
     fn a_tools_version_and_its_key_env_are_keyed() {
         let d = tmp("tools");
         let cache = Cache::at(d.join("cache"), &d, false);

@@ -4,13 +4,13 @@
 
 //! Local executor: schedules the step graphs of a run's jobs together, within
 //! a step limit and the resource pools, runs each step's services and command
-//! as process groups, and measures what each step took.
+//! as process trees (see [`crate::sys::Proc`]), and measures what each step
+//! took.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io;
 use std::net::TcpListener;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +28,7 @@ use crate::step::{
     Action, Arg, HostEnv, Invocation, Judging, Outcome, Parse, Pattern, Precheck, Progress, Ready,
     STOP_TIMEOUT, Service, Stage, Step, StopRule,
 };
+use crate::sys::{Proc, is_listening};
 use crate::tools::ToolEnv;
 use crate::tree;
 use crate::ui::Ui;
@@ -68,6 +69,15 @@ pub struct Usage {
     pub cpu: Duration,
     /// The most memory any one process had resident, in bytes.
     pub max_rss: u64,
+}
+
+impl From<crate::sys::ProcUsage> for Usage {
+    fn from(u: crate::sys::ProcUsage) -> Usage {
+        Usage {
+            cpu: u.cpu,
+            max_rss: u.max_rss,
+        }
+    }
 }
 
 impl Usage {
@@ -166,28 +176,7 @@ pub struct Limits {
     pub measure: Measure,
 }
 
-/// The space free for this user on the filesystem `dir` is on.
-pub fn free_space(dir: &Path) -> Option<u64> {
-    use std::os::unix::ffi::OsStrExt;
-    // The directory may not have been made yet: ask about what there is.
-    let dir = dir.ancestors().find(|d| d.exists())?;
-    let path = std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()?;
-    // SAFETY: `statvfs` reads a NUL-terminated path and only writes the
-    // structure it is given.
-    let stat = unsafe {
-        let mut stat: libc::statvfs = std::mem::zeroed();
-        (libc::statvfs(path.as_ptr(), &mut stat) == 0).then_some(stat)?
-    };
-    Some(stat.f_bavail as u64 * stat.f_frsize as u64)
-}
-
-/// The machine's memory, in bytes.
-pub fn total_memory() -> Option<u64> {
-    let info = fs::read_to_string("/proc/meminfo").ok()?;
-    let line = info.lines().find(|l| l.starts_with("MemTotal:"))?;
-    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kib * 1024)
-}
+pub use crate::sys::{free_space, total_memory};
 
 /// The machine's CPU threads, as many as this process may use.
 pub fn cpus() -> usize {
@@ -278,7 +267,7 @@ impl Limits {
         let mut errors = Vec::new();
         // Pinned, every thread a step holds is a CPU of its own.
         if self.pin {
-            let cpus = crate::enforce::allowed_cpus().len() as u64;
+            let cpus = crate::sys::allowed_cpus().len() as u64;
             match self.pools.get(crate::step::THREADS) {
                 Some(&n) if n <= cpus => {}
                 Some(&n) => errors.push(format!(
@@ -555,7 +544,7 @@ pub fn prune_until(steps: Vec<Step>, until: &str) -> Result<Vec<Step>> {
 }
 
 /// Find a program the way `execvp` would.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn which(program: &Path) -> Option<PathBuf> {
     crate::tools::which_in(program, &[])
 }
@@ -1169,7 +1158,7 @@ pub fn run(
     // the `threads` pool is no larger, there are always as many free as
     // the threads a step is given.
     let mut free_cpus: BTreeSet<usize> = match limits.pin {
-        true => crate::enforce::allowed_cpus().into_iter().collect(),
+        true => crate::sys::allowed_cpus().into_iter().collect(),
         false => BTreeSet::new(),
     };
     let mut pools: BTreeMap<String, PoolCount> = BTreeMap::new();
@@ -1794,7 +1783,11 @@ fn run_exec(
         };
         let t = Instant::now();
         note.say(&match rule {
-            StopRule::Terminate => format!("stopping service `{}` with SIGTERM", svc.name),
+            StopRule::Terminate => format!(
+                "stopping service `{}` with {}",
+                svc.name,
+                crate::sys::STOP_SIGNAL
+            ),
             StopRule::Wait(d) => format!(
                 "waiting up to {} for service `{}` to exit",
                 humantime::format_duration(d),
@@ -1802,7 +1795,7 @@ fn run_exec(
             ),
         });
         let problem = stop(rule, &mut child, svc.stop_timeout);
-        usage.add(child.usage());
+        usage.add(child.usage().into());
         note.say(&format!(
             "service `{}` stopped ({:.1}s)",
             svc.name,
@@ -1830,8 +1823,8 @@ fn run_exec(
         Some(c) => c,
         None => {
             return Outcome::StepError(format!(
-                "killed by signal {}",
-                status.signal().unwrap_or_default()
+                "killed by {}",
+                crate::sys::killed_by(&status).unwrap_or_else(|| status.to_string())
             ));
         }
     };
@@ -2315,7 +2308,7 @@ fn start_and_run<'a>(
                     "{program} ended: {status} ({:.1}s)",
                     t.elapsed().as_secs_f64()
                 ));
-                usage.add(child.usage());
+                usage.add(child.usage().into());
                 return Ok(status);
             }
             Ok(None) => {}
@@ -2341,7 +2334,7 @@ fn start_and_run<'a>(
                         "{program} ended: {status} ({:.1}s)",
                         t.elapsed().as_secs_f64()
                     ));
-                    usage.add(child.usage());
+                    usage.add(child.usage().into());
                     return Ok(status);
                 }
             }
@@ -2351,7 +2344,7 @@ fn start_and_run<'a>(
         };
         if let Some(msg) = abort {
             let _ = stop(StopRule::Terminate, &mut child, STOP_TIMEOUT);
-            usage.add(child.usage());
+            usage.add(child.usage().into());
             return Err(Outcome::StepError(msg));
         }
         thread::sleep(POLL);
@@ -2427,7 +2420,6 @@ fn spawn(
         None => Command::new(program),
         Some(slice) => slice.command(&program, Some(part))?,
     };
-    crate::enforce::pin(&mut cmd, ctx.cpus);
     let threads = inv.granted(ctx.all_threads);
     for a in &inv.args {
         cmd.arg(a.resolve(ports, threads)?);
@@ -2458,16 +2450,9 @@ fn spawn(
     cmd.current_dir(inv.cwd.as_deref().unwrap_or(step_dir))
         .stdin(Stdio::null())
         .stdout(out)
-        .stderr(err)
-        // Own process group, so the whole tree can be stopped.
-        .process_group(0);
-    let child = cmd
-        .spawn()
-        .with_context(|| format!("starting `{}`", inv.program.display()))?;
-    Ok(Proc {
-        pid: child.id() as libc::pid_t,
-        exit: None,
-    })
+        .stderr(err);
+    // In a tree of its own, so the whole tree can be stopped.
+    Proc::spawn(&mut cmd, ctx.cpus).with_context(|| format!("starting `{}`", inv.program.display()))
 }
 
 /// Work out a host-dependent variable: its name and new value, or `None` if
@@ -2517,87 +2502,9 @@ fn apply_stage(s: &Stage) -> Result<()> {
             if let Some(parent) = link.parent() {
                 fs::create_dir_all(parent)?;
             }
-            std::os::unix::fs::symlink(target, link)
+            crate::sys::symlink(target, link)
                 .with_context(|| format!("linking {} to {}", link.display(), target.display()))
         }
-    }
-}
-
-/// A process doris started, waited for with `wait4` so that the kernel says
-/// what it used: its own CPU time and memory, and that of the processes it
-/// started and waited for itself.
-struct Proc {
-    pid: libc::pid_t,
-    /// Its exit status and usage, once it has been waited for.
-    exit: Option<(ExitStatus, Usage)>,
-}
-
-impl Proc {
-    fn id(&self) -> libc::pid_t {
-        self.pid
-    }
-
-    /// Wait for the process, or with `block` false, only see whether it has
-    /// exited.
-    fn poll(&mut self, block: bool) -> io::Result<Option<ExitStatus>> {
-        if let Some((status, _)) = self.exit {
-            return Ok(Some(status));
-        }
-        let flags = if block { 0 } else { libc::WNOHANG };
-        loop {
-            let mut status = 0;
-            // SAFETY: `wait4` only writes the status and the `rusage` it is
-            // given, and both are valid for the call. The pid is a child of
-            // this process that nothing else waits for, so it can't have
-            // been reused.
-            let (pid, used) = unsafe {
-                let mut used: libc::rusage = std::mem::zeroed();
-                (libc::wait4(self.pid, &mut status, flags, &mut used), used)
-            };
-            match pid {
-                0 => return Ok(None),
-                -1 => {
-                    let e = io::Error::last_os_error();
-                    if e.kind() != io::ErrorKind::Interrupted {
-                        return Err(e);
-                    }
-                }
-                _ => {
-                    let time = |t: libc::timeval| {
-                        Duration::new(t.tv_sec.max(0) as u64, t.tv_usec.max(0) as u32 * 1000)
-                    };
-                    let usage = Usage {
-                        cpu: time(used.ru_utime) + time(used.ru_stime),
-                        // Linux counts `ru_maxrss` in kibibytes.
-                        max_rss: used.ru_maxrss.max(0) as u64 * 1024,
-                    };
-                    let status = ExitStatus::from_raw(status);
-                    self.exit = Some((status, usage));
-                    return Ok(Some(status));
-                }
-            }
-        }
-    }
-
-    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.poll(false)
-    }
-
-    fn wait(&mut self) {
-        let _ = self.poll(true);
-    }
-
-    /// What the process used. Nothing until it has been waited for.
-    fn usage(&self) -> Usage {
-        self.exit.map(|(_, usage)| usage).unwrap_or_default()
-    }
-}
-
-fn signal_group(child: &Proc, sig: libc::c_int) {
-    // SAFETY: kill(2) with a negative pid signals a process group. The group
-    // id is the child's pid, because it was started with process_group(0).
-    unsafe {
-        libc::kill(-child.id(), sig);
     }
 }
 
@@ -2612,12 +2519,13 @@ fn wait_for(child: &mut Proc, timeout: Duration) -> bool {
     false
 }
 
-/// Stop a process and its group: optionally wait for it to exit by itself,
-/// then SIGTERM, then SIGKILL. Stragglers in the group are always killed.
+/// Stop a process and its tree: optionally wait for it to exit by itself,
+/// then ask it to stop (SIGTERM, or Ctrl-Break on Windows), then kill it.
+/// Stragglers in the tree are always killed.
 ///
 /// Returns what went wrong, if the process did not end as its rule expects:
 /// something else killed it, it had to be stopped when its rule says to wait
-/// for it, or it ignored SIGTERM and had to be killed. A non-zero exit code is not a problem here. Simulators exit
+/// for it, or it ignored being asked to stop and had to be killed. A non-zero exit code is not a problem here. Simulators exit
 /// non-zero for assertion failures in a run that is otherwise complete, and
 /// an RVFI-DII server's exit code after its peer has gone means little.
 fn stop(rule: StopRule, child: &mut Proc, term_timeout: Duration) -> Option<String> {
@@ -2637,23 +2545,27 @@ fn stop(rule: StopRule, child: &mut Proc, term_timeout: Duration) -> Option<Stri
     };
     if exited {
         // It ended before doris signalled it, so a signal was someone else's.
-        if let Ok(Some(sig)) = child.try_wait().map(|s| s.and_then(|s| s.signal())) {
-            problem = Some(format!("was killed by signal {sig}"));
+        if let Ok(Some(by)) = child
+            .try_wait()
+            .map(|s| s.and_then(|s| crate::sys::killed_by(&s)))
+        {
+            problem = Some(format!("was killed by {by}"));
         }
     }
     if !exited {
-        signal_group(child, libc::SIGTERM);
+        child.terminate();
         if !wait_for(child, term_timeout) {
-            signal_group(child, libc::SIGKILL);
+            child.kill();
             problem.get_or_insert_with(|| {
                 format!(
-                    "had not exited {} after SIGTERM and was killed, so its outputs may be incomplete",
-                    humantime::format_duration(term_timeout)
+                    "had not exited {} after {} and was killed, so its outputs may be incomplete",
+                    humantime::format_duration(term_timeout),
+                    crate::sys::STOP_SIGNAL
                 )
             });
         }
     }
-    signal_group(child, libc::SIGKILL);
+    child.kill();
     child.wait();
     problem
 }
@@ -2664,64 +2576,12 @@ fn free_port() -> Result<(u16, TcpListener)> {
     Ok((listener.local_addr()?.port(), listener))
 }
 
-/// Whether anything is listening on a TCP port, read from /proc so that the
-/// check doesn't use up the connection: an RVFI-DII server accepts only one.
-fn is_listening(port: u16) -> bool {
-    const LISTEN: &str = "0A";
-    ["/proc/net/tcp", "/proc/net/tcp6"].iter().any(|f| {
-        let Ok(table) = fs::read_to_string(f) else {
-            return false;
-        };
-        table.lines().skip(1).any(|line| {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            cols.len() > 3
-                && cols[3] == LISTEN
-                && cols[1]
-                    .rsplit(':')
-                    .next()
-                    .and_then(|p| u16::from_str_radix(p, 16).ok())
-                    == Some(port)
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn sees_a_listening_port() {
-        let l = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = l.local_addr().unwrap().port();
-        assert!(is_listening(port));
-        // A port that is bound but not listening doesn't count. (A port that
-        // was just closed can't be checked here: another test's service may
-        // be given it straight away.)
-        let bound = socket_bound_not_listening();
-        assert!(!is_listening(bound.1));
-    }
-
-    /// A TCP socket bound to a free port without `listen`, and that port.
-    fn socket_bound_not_listening() -> (std::os::fd::OwnedFd, u16) {
-        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-        // SAFETY: plain socket calls on a descriptor owned here; the address
-        // structure is zeroed, sized and filled in before use.
-        unsafe {
-            let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
-            assert!(fd >= 0);
-            let fd = OwnedFd::from_raw_fd(fd);
-            let mut addr: libc::sockaddr_in = std::mem::zeroed();
-            addr.sin_family = libc::AF_INET as libc::sa_family_t;
-            addr.sin_addr.s_addr = u32::from_be_bytes([127, 0, 0, 1]).to_be();
-            let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-            let p = &mut addr as *mut libc::sockaddr_in as *mut libc::sockaddr;
-            assert_eq!(libc::bind(fd.as_raw_fd(), p, len), 0);
-            assert_eq!(libc::getsockname(fd.as_raw_fd(), p, &mut len), 0);
-            (fd, u16::from_be(addr.sin_port))
-        }
-    }
-
-    #[test]
+    #[cfg(unix)] // Runs `sh`, `echo`, `true` and `false`, which Windows does not have.
     fn lists_programs_run_by_name() {
         let step = |name: &str, program: &str| {
             Step::exec(name, PathBuf::from("/w"), Invocation::new(program))
@@ -2751,8 +2611,10 @@ mod tests {
     }
 
     /// A tool whose probe prints `version`.
+    #[cfg(unix)]
     struct Versioned(&'static str);
 
+    #[cfg(unix)]
     impl crate::tools::Tool for Versioned {
         fn name(&self) -> &str {
             "tool"
@@ -2764,6 +2626,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)] // Runs `sh`, `echo`, `true` and `false`, which Windows does not have.
     fn checks_what_a_step_its_command_and_its_services_declare() {
         let version = |at_least: &str| Precheck::Version {
             tool: "tool".into(),
@@ -2848,7 +2711,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod run_tests {
     use super::*;
     use crate::cache;
@@ -4228,8 +4091,9 @@ mod run_tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn pinned_steps_run_on_cpus_of_their_own() {
-        let cpus = crate::enforce::allowed_cpus();
+        let cpus = crate::sys::allowed_cpus();
         if cpus.len() < 2 {
             return;
         }
@@ -4409,8 +4273,8 @@ mod run_tests {
             Step::exec(name, d.clone(), sh(script)).output("out", d.join("out"))
         };
         // `a` and `b` depend on nothing in the unit, so they run at once.
-        let a = child("a", &dir, "sleep 0.6; echo a > out");
-        let b = child("b", &dir, "sleep 0.6; echo b > out");
+        let a = child("a", &dir, "sleep 1; echo a > out");
+        let b = child("b", &dir, "sleep 1; echo b > out");
         let inner_dir = dir.join("inner");
         let x = child("x", &inner_dir, "echo x > out");
         let x_out = x.artefact("out");
@@ -4438,7 +4302,9 @@ mod run_tests {
         let t = Instant::now();
         let reports = run_all(&root, &[unit]);
         assert!(
-            t.elapsed() < Duration::from_millis(1100),
+            // One after the other, `a` and `b` alone would take 2s; side
+            // by side they leave room for a slow machine to start shells.
+            t.elapsed() < Duration::from_millis(1800),
             "{:?}",
             t.elapsed()
         );
@@ -4641,5 +4507,65 @@ mod run_tests {
         let err = validate(&[outer]).unwrap_err().to_string();
         assert!(err.contains("needs one of its own"), "{err}");
         fs::remove_dir_all(root).unwrap();
+    }
+}
+
+/// Steps run on Windows, through `cmd`: a job object for each, waited for,
+/// timed out and killed with all it started.
+#[cfg(all(test, windows))]
+mod windows_run_tests {
+    use super::*;
+
+    fn cmd(script: &str) -> Invocation {
+        Invocation::new("cmd").arg("/C").arg(script)
+    }
+
+    #[test]
+    fn steps_run_fail_and_time_out_with_their_whole_tree() {
+        let root = std::env::temp_dir().join(format!("doris-exec-win-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("work").join("one");
+        let ok = Step::exec("one", dir.clone(), cmd("echo hello> out.txt"))
+            .output("out", dir.join("out.txt"));
+        let failing = Step::exec("two", root.join("work").join("two"), cmd("exit 3"));
+        // `cmd` starts `ping`, which only the job's end stops in time.
+        let mut slow = Step::exec(
+            "slow",
+            root.join("work").join("slow"),
+            cmd("ping -n 30 127.0.0.1 > nul"),
+        );
+        slow.timeout = Some(Duration::from_millis(500));
+        let steps = [ok, failing, slow];
+        validate(&steps).unwrap();
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let jobs = [JobSteps {
+            label: "test",
+            steps: &steps,
+        }];
+        let t = Instant::now();
+        let ran = run(
+            &Ui::new(&root),
+            &jobs,
+            &Limits::steps(4),
+            Some(&cache),
+            &mut |_, _| {},
+        );
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+        let reports = ran.jobs.into_iter().next().unwrap();
+        assert_eq!(reports[0].outcome, Outcome::Passed);
+        assert!(
+            fs::read_to_string(dir.join("out.txt"))
+                .unwrap()
+                .contains("hello")
+        );
+        let Outcome::StepError(m) = &reports[1].outcome else {
+            panic!("{:?}", reports[1].outcome);
+        };
+        assert!(m.starts_with("exited with code 3"), "{m}");
+        let Outcome::StepError(m) = &reports[2].outcome else {
+            panic!("{:?}", reports[2].outcome);
+        };
+        assert!(m.starts_with("timed out after 500ms"), "{m}");
+        let _ = fs::remove_dir_all(&root);
     }
 }

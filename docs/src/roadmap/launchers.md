@@ -36,4 +36,6 @@ Because steps declare their inputs and outputs, a remote executor can stage file
 
 ## Other platforms
 
-doris is Linux only, and no other platform is planned.
+**Built:** doris runs on Linux, macOS and Windows. See [Where doris runs](../reference/cli.md#where-doris-runs).
+
+What is not: enforcing what a step holds off Linux. A Windows job object can limit a step's memory and CPU rate as a cgroup does, and would fit behind `resources.enforce`. macOS has nothing to do it with.

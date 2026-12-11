@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Settings
 
-**Built:** [settings](../running/settings.md) in layers: built-in defaults, `/etc/doris/settings.*`, the user's `$XDG_CONFIG_HOME/doris/settings.*`, the checkout's untracked `.doris/settings.*`, then `--settings FILE`, `-j` and `--set KEY=VALUE`, read by every command. The keys are `jobs.max`, `pools.NAME`, `resources.enforce`, `resources.cgroup`, `resources.pin`, `resources.measure`, `dirs.keep_failed`, `dirs.work_max_age`, `tools.NAME.path`, `plugins.path` and `gc.*`. The system and user files can [limit](../running/settings.md#limits) `jobs.max` and `pools.NAME`, and `doris settings` lists every value and where it came from. The only environment variables doris reads for itself are `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `HOME`, to find its files, and `PATH`, to find tools.
+**Built:** [settings](../running/settings.md) in layers: built-in defaults, `/etc/doris/settings.*`, the user's `$XDG_CONFIG_HOME/doris/settings.*`, the checkout's untracked `.doris/settings.*`, then `--settings FILE`, `-j` and `--set KEY=VALUE`, read by every command. The keys are `jobs.max`, `pools.NAME`, `resources.enforce`, `resources.cgroup`, `resources.pin`, `resources.measure`, `dirs.keep_failed`, `dirs.work_max_age`, `tools.NAME.path`, `plugins.path` and `gc.*`. The system and user files can [limit](../running/settings.md#limits) `jobs.max` and `pools.NAME`, and `doris settings` lists every value and where it came from. The only environment variables doris reads for itself are `XDG_CONFIG_HOME`, `XDG_CACHE_HOME` and `HOME` (on Windows `LOCALAPPDATA`, `APPDATA` and `ProgramData`), to find its files, and `PATH` (and on Windows `PATHEXT`), to find tools.
 
 This page is what settings still lack.
 

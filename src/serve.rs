@@ -160,7 +160,10 @@ fn content_type(path: &Path, head: &[u8]) -> &'static str {
 fn file(base: &Path, rest: &[String], url: &str, raw: bool) -> Response {
     let mut path = base.to_owned();
     path.extend(rest);
-    let inside = match (path.canonicalize(), base.canonicalize()) {
+    let inside = match (
+        crate::sys::canonicalize(&path),
+        crate::sys::canonicalize(base),
+    ) {
         (Ok(p), Ok(b)) => p.starts_with(b),
         _ => false,
     };
@@ -1136,12 +1139,17 @@ fn handle(mut stream: TcpStream, site: &Site) -> io::Result<()> {
 /// Open `url` in the user's browser. Whether one opened can't be known, so
 /// the URL is always printed as well.
 fn open_browser(url: &str) {
-    let program = if cfg!(target_os = "macos") {
-        "open"
+    // On Windows not `start`, which `cmd` would run, splitting the URL at
+    // each `&`.
+    let (program, args): (&str, &[&str]) = if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
     } else {
-        "xdg-open"
+        ("xdg-open", &[])
     };
     let _ = Command::new(program)
+        .args(args)
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1339,7 +1347,13 @@ mod tests {
         fs::create_dir_all(work.join("testrig/core/run")).unwrap();
         fs::write(work.join("testrig/core/run/stdout.log"), "hello\n").unwrap();
         fs::write(d.join("secret"), "no").unwrap();
-        std::os::unix::fs::symlink(d.join("secret"), work.join("leak")).unwrap();
+        // Windows makes a symlink only with Developer Mode on; without one,
+        // there is nothing to leak.
+        if let Err(e) = crate::sys::symlink(&d.join("secret"), &work.join("leak")) {
+            if !cfg!(windows) {
+                panic!("{e}");
+            }
+        }
         let site = Site {
             work: Some(work),
             cache: d.join("cache"),

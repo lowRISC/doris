@@ -4,8 +4,9 @@
 
 //! Settings: how and where a run happens on this machine, never what it
 //! makes. They are read in layers, each overriding the one before key by
-//! key: built-in defaults, `/etc/doris/settings.*`, the user's
-//! `$XDG_CONFIG_HOME/doris/settings.*`, the checkout's untracked
+//! key: built-in defaults, `/etc/doris/settings.*` (`%ProgramData%\doris`
+//! on Windows), the user's `$XDG_CONFIG_HOME/doris/settings.*` (by default
+//! `~/.config`, or `%APPDATA%` on Windows), the checkout's untracked
 //! `.doris/settings.*`, a `--settings FILE`, `-j`, then each `--set`. The
 //! system and user files can put a ceiling on some keys under `limits`.
 //!
@@ -78,12 +79,8 @@ pub struct Sources {
 /// The directories settings files are looked for in, other than a
 /// `--settings FILE`: the system's, the user's, and the checkout's.
 pub fn layer_dirs(repo_root: Option<&Path>) -> Vec<(Layer, PathBuf)> {
-    let mut dirs = vec![(Layer::System, PathBuf::from("/etc/doris"))];
-    let user = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    if let Some(user) = user {
+    let mut dirs = vec![(Layer::System, crate::sys::system_config_dir())];
+    if let Some(user) = crate::sys::config_home() {
         dirs.push((Layer::User, user.join("doris")));
     }
     if let Some(root) = repo_root {
@@ -382,7 +379,10 @@ impl Settings {
             "resources.pin" => {
                 self.pin = value
                     .parse()
-                    .map_err(|_| anyhow!("{key}: `{value}` is not `true` or `false`"))?
+                    .map_err(|_| anyhow!("{key}: `{value}` is not `true` or `false`"))?;
+                if self.pin && !crate::sys::CAN_PIN {
+                    bail!("{key}: {} cannot pin a process to CPUs", crate::sys::OS);
+                }
             }
             "dirs.keep_failed" => {
                 self.dirs.keep_failed = value
@@ -469,7 +469,14 @@ impl Settings {
             ("resources.measure", Measure::Auto.label().to_owned()),
             ("resources.min_samples", "5".to_owned()),
             ("resources.min_change", "20%".to_owned()),
-            ("measurements.dir", "~/.cache/doris/measurements".to_owned()),
+            (
+                "measurements.dir",
+                match cfg!(windows) {
+                    true => r"%LOCALAPPDATA%\doris\measurements",
+                    false => "~/.cache/doris/measurements",
+                }
+                .to_owned(),
+            ),
             ("measurements.max_age", "365d".to_owned()),
             ("dirs.keep_failed", Dirs::default().keep_failed.to_string()),
             ("dirs.work_max_age", "14d".to_owned()),
@@ -643,7 +650,10 @@ mod tests {
             fs::create_dir_all(dir.join(d)).unwrap();
         }
         let file = dir.join("settings.toml");
-        fs::write(&file, "[plugins]\npath = \"site:mine\"\n").unwrap();
+        // A path list, separated as `PATH` is: with `;` on Windows.
+        let list = std::env::join_paths(["site", "mine"]).unwrap();
+        let toml = format!("[plugins]\npath = \"{}\"\n", list.to_string_lossy());
+        fs::write(&file, toml).unwrap();
         let s = Settings::load(&Sources {
             files: vec![(Layer::User, file.clone())],
             ..Sources::default()
