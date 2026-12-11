@@ -5016,6 +5016,25 @@ mod run_tests {
                 .collect();
             assert_eq!(events[0]["event"], "status");
             assert_eq!(events.last().unwrap()["event"], "ended");
+            // Each batch of changes is followed by the status they led to,
+            // so a client that joins mid-run never has to work one out: the
+            // last is the run's end, before `ended`.
+            for (i, e) in events.iter().enumerate() {
+                if e["event"] == "step" || e["event"] == "limits" {
+                    let batch = events[i + 1..]
+                        .iter()
+                        .find(|n| n["event"] != "step" && n["event"] != "limits");
+                    assert_eq!(batch.unwrap()["event"], "status", "{e}");
+                }
+                if e["event"] == "status" {
+                    counts_add_up(e);
+                }
+            }
+            let last = &events[events.len() - 2];
+            assert_eq!(last["event"], "status");
+            assert_eq!(last["state"], "ended");
+            assert_eq!(last["steps"]["passed"], 5);
+            assert_eq!(last["generation"], 1);
             let limits: Vec<_> = events.iter().filter(|e| e["event"] == "limits").collect();
             assert_eq!(limits.len(), 1);
             assert_eq!(limits[0]["generation"], 1);
