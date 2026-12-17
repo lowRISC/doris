@@ -5,7 +5,9 @@
 //! Cadence IMC as a coverage reporter. It reads the databases Xcelium
 //! writes.
 
-use doris_plugin::{Invocation, NamedPath, Outcome, StepOptions, fs, join, options};
+use doris_plugin::{
+    Invocation, NamedPath, Outcome, StepOptions, flexnet_no_licence, fs, join, options,
+};
 use serde::Deserialize;
 
 wit_bindgen::generate!({
@@ -20,7 +22,7 @@ wit_bindgen::generate!({
 use exports::doris::plugin::coverage_reporter::{
     self, CoverageScope, ReportAction, ReportFile, ReportPlan, ReportRequest,
 };
-use exports::doris::plugin::tool::{self, Capability, Info, Judging, VersionFrom};
+use exports::doris::plugin::tool::{self, Capability, Info, Judging, Licensing, VersionFrom};
 
 /// The resource pool an `imc` holds one of: the site's IMC licences.
 pub const POOL: &str = "imc";
@@ -51,6 +53,11 @@ impl tool::Guest for Imc {
         Info {
             name: "imc".into(),
             licence_pools: vec![POOL.into()],
+            licensing: Some(Licensing {
+                queue_args: vec!["-licqueue".into()],
+                no_licence: flexnet_no_licence(),
+                logs: vec![],
+            }),
         }
     }
 
@@ -116,7 +123,6 @@ impl coverage_reporter::Guest for Imc {
         ];
         let invocation = Invocation::new("imc")
             .tool()
-            .arg("-licqueue")
             .args(&opts.coverage.args)
             .arg("-execcmd")
             .arg(commands.join("; "))

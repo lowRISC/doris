@@ -5,8 +5,8 @@
 //! Cadence Xcelium as a simulator.
 
 use doris_plugin::{
-    HostEnv, Invocation, Outcome, PrependDirs, PrependOutput, Stage, StepOptions, Symlink, join,
-    options,
+    HostEnv, Invocation, Outcome, PrependDirs, PrependOutput, Stage, StepOptions, Symlink,
+    flexnet_no_licence, join, options,
 };
 use serde::Deserialize;
 
@@ -22,7 +22,7 @@ wit_bindgen::generate!({
 use exports::doris::plugin::simulator::{
     self, BuildPlan, BuildRequest, CoverageDb, RunPlan, RunRequest, SimFeatures,
 };
-use exports::doris::plugin::tool::{self, Capability, Info, Judging, VersionFrom};
+use exports::doris::plugin::tool::{self, Capability, Info, Judging, Licensing, VersionFrom};
 
 /// The resource pool an `xrun` holds one of: the site's Xcelium licences.
 pub const POOL: &str = "xcelium";
@@ -62,6 +62,12 @@ impl tool::Guest for Xcelium {
         Info {
             name: "xcelium".into(),
             licence_pools: vec![POOL.into()],
+            // `xrun` prints what it writes to its `-l` log as well.
+            licensing: Some(Licensing {
+                queue_args: vec!["-licqueue".into()],
+                no_licence: flexnet_no_licence(),
+                logs: vec![],
+            }),
         }
     }
 
@@ -102,9 +108,12 @@ impl simulator::Guest for Xcelium {
 
     fn build(opts: String, req: BuildRequest) -> Result<BuildPlan, String> {
         let opts: Options = options(&opts)?;
-        let mut inv = xrun()
-            .args(["-64bit", "-sv", "-licqueue", "-elaborate"])
-            .args(["-snapshot", SNAPSHOT, "-l", "build.log"]);
+        let mut inv = xrun().args(["-64bit", "-sv", "-elaborate"]).args([
+            "-snapshot",
+            SNAPSHOT,
+            "-l",
+            "build.log",
+        ]);
         if req.uvm {
             inv = inv.arg("-uvm");
         }
@@ -164,7 +173,7 @@ impl simulator::Guest for Xcelium {
                 target: join(&req.build_dir, LIBDIR),
                 link: join(&req.dir, LIBDIR),
             }))
-            .args(["-64bit", "-R", "-licqueue", "-snapshot", SNAPSHOT])
+            .args(["-64bit", "-R", "-snapshot", SNAPSHOT])
             .args(["-l", "run.log"]);
         let test = req.uvm_test.as_deref().unwrap_or(COV_TEST);
         if req.coverage {

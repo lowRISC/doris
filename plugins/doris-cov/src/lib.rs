@@ -51,6 +51,7 @@ impl tool::Guest for DorisCov {
         Info {
             name: NAME.into(),
             licence_pools: vec![],
+            licensing: None,
         }
     }
 
