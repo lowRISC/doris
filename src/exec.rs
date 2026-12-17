@@ -803,6 +803,21 @@ struct Track {
     licence_waited: Duration,
 }
 
+impl Track {
+    /// When the step may try for a licence again, if at `now` that is still
+    /// to come.
+    fn waits_until(&self, now: Instant) -> Option<Instant> {
+        self.retry_at.filter(|&at| at > now)
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How much longer the scheduler takes to find the ready steps, for a
+    /// test of what happens meanwhile.
+    static SCAN_TAKES: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
 /// What holds a step back when a thread is free for it.
 enum Held {
     /// A resource pool with too little left.
@@ -1263,10 +1278,12 @@ pub fn run(
             let ready: Vec<usize> = (0..n)
                 .filter(|&i| match state[i] {
                     State::Pending => nodes[i].deps.iter().all(|d| settled(i, d)),
-                    State::Parked(_) => track[i].retry_at.is_none_or(|at| at <= now),
+                    State::Parked(_) => track[i].waits_until(now).is_none(),
                     _ => false,
                 })
                 .collect();
+            #[cfg(test)]
+            thread::sleep(SCAN_TAKES.get());
             // The pools a step earlier in the order is waiting for. A later
             // step doesn't take from them, or a step that needs a lot, such
             // as every thread, would wait for as long as smaller ones kept
@@ -1395,12 +1412,13 @@ pub fn run(
             // The soonest a step that got no licence may start again. A wait
             // that is up is not counted: such a step is ready, and if it is
             // still parked it waits for a step to end like any other, or
-            // the wait below would not block and the loop would spin.
-            let now = Instant::now();
+            // the wait below would not block and the loop would spin. `now` is
+            // the time the ready steps were found at: by a later one, a wait
+            // could end in between, and its step be neither ready nor waited
+            // for.
             let next_retry = (0..n)
                 .filter(|&i| matches!(state[i], State::Parked(_)))
-                .filter_map(|i| track[i].retry_at)
-                .filter(|&at| at > now)
+                .filter_map(|i| track[i].waits_until(now))
                 .min();
             if running == 0 {
                 // Nothing is running, but a step waits to try for a licence
@@ -3973,9 +3991,20 @@ mod run_tests {
             "j: step `big` needs 8.0G of resource pool `memory`, which has 4.0G"
         );
 
-        // With no size of its own, the disk pool is the space that is free.
-        let free = free_space(&root).unwrap();
-        assert_eq!(limits.size(DISK), Some(free));
+        // A disk pool with a size has that size, whatever is free.
+        let sized = Limits {
+            pools: [(DISK.to_owned(), 4 << 30)].into(),
+            ..limits.clone()
+        };
+        assert_eq!(sized.size(DISK), Some(4 << 30));
+        let big = [holding("big", DISK, 8 << 30)];
+        assert_eq!(
+            sized.check([("j", &big[..])]).unwrap_err().to_string(),
+            "j: step `big` needs 8.0G of resource pool `disk`, which has 4.0G"
+        );
+        // With none, it is the space that is free. That is looked at each
+        // time and other programs change it, so it is not compared.
+        assert!(limits.size(DISK).is_some());
         let fits = [holding("fits", DISK, 1)];
         assert!(limits.check([("j", &fits[..])]).is_ok());
         assert_eq!(
@@ -4871,6 +4900,33 @@ mod run_tests {
             fs::read_to_string(root.join("tries-busy")).unwrap(),
             "x\nx\nx\n"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A wait that ends after the ready steps were found, but before the
+    /// scheduler looks for the next wait to end, is still waited for.
+    #[test]
+    fn a_licence_wait_that_ends_during_the_scan_is_not_lost() {
+        let root = tmp("licence-scan");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Doris, Some(Duration::from_secs(60)));
+        // Longer than the first wait, of 100 ms. The scheduler runs on this
+        // thread.
+        SCAN_TAKES.set(Duration::from_millis(150));
+        let reports = run_one(
+            &root,
+            &[no_licence_at_first(&root, "s", 1)],
+            &limits,
+            &cache,
+        );
+        SCAN_TAKES.set(Duration::ZERO);
+        assert_eq!(
+            reports[0].outcome,
+            Outcome::Passed,
+            "{:?}",
+            reports[0].outcome
+        );
+        assert_eq!(reports[0].timing.as_ref().unwrap().licence_waits, 1);
         fs::remove_dir_all(root).unwrap();
     }
 
