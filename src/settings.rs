@@ -239,9 +239,7 @@ impl Licences {
     /// `retry_max`.
     pub fn backoff(&self, tries: u32) -> Duration {
         let doubling = 2u32.saturating_pow(tries.saturating_sub(1).min(16));
-        self.retry
-            .saturating_mul(doubling)
-            .min(self.retry_max.max(self.retry))
+        self.retry.saturating_mul(doubling).min(self.retry_max)
     }
 }
 
@@ -372,6 +370,9 @@ impl Settings {
             settings
                 .origins
                 .insert(a.key.clone(), (a.value.clone(), a.origin.clone()));
+        }
+        if settings.licences.retry > settings.licences.retry_max {
+            bail!("licences.retry must not exceed licences.retry_max");
         }
         settings.cap(&limits);
         Ok(settings)
@@ -724,6 +725,9 @@ mod tests {
         let err = set(&["licences.wait=later"]).unwrap_err();
         assert!(format!("{err:#}").contains("not `doris`, `tool` or `fail`"));
         assert!(set(&["licences.retry=0s"]).is_err());
+        assert!(set(&["licences.retry_max=5s"]).is_err());
+        assert!(set(&["licences.retry=6m"]).is_err());
+        assert!(set(&["licences.retry_max=5s", "licences.retry=5s"]).is_ok());
         let rows = Settings::default().table();
         assert!(
             rows.iter()

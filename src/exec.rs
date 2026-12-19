@@ -798,6 +798,9 @@ struct Track {
     licence_since: Option<Instant>,
     /// When it may be started again, after it got no licence.
     retry_at: Option<Instant>,
+    /// Keep the denial and its child reports in case the wait expires.
+    denial: Option<Box<Done>>,
+    deadline: Option<Instant>,
     /// The time it spent getting no licence: running without getting one,
     /// and waiting to try again.
     licence_waited: Duration,
@@ -1116,7 +1119,7 @@ impl Shown<'_> {
                 State::Done(done) => match done.outcome {
                     Outcome::Passed => Phase::Passed,
                     Outcome::Failed(_) => Phase::Failed,
-                    Outcome::StepError(_) | Outcome::SetupError(_) | Outcome::NoLicence(_) => {
+                    Outcome::StepError(_) | Outcome::SetupError(_) | Outcome::NoLicence(..) => {
                         Phase::Error
                     }
                     Outcome::Skipped => Phase::Skipped,
@@ -1289,7 +1292,23 @@ pub fn run(
             // as every thread, would wait for as long as smaller ones kept
             // coming.
             let mut awaited: HashSet<&str> = HashSet::new();
+            let mut expired = false;
             for i in ready {
+                // A retry can expire during the scan or while waiting for a
+                // slot, a twin or a pool. Check before reserving anything.
+                if matches!(state[i], State::Parked(_))
+                    && track[i].deadline.is_some_and(|at| Instant::now() >= at)
+                {
+                    let t = &mut track[i];
+                    let mut done = *t.denial.take().expect("a retry follows a denial");
+                    give_up_on_licence(&mut done, &limits.licences, t);
+                    t.ended = t0.elapsed();
+                    done.elapsed = t.busy;
+                    print_outcome(ui, jobs[nodes[i].job].label, &nodes[i].step.name, &done);
+                    state[i] = State::Done(done);
+                    expired = true;
+                    continue;
+                }
                 track[i].held_back.get_or_insert(now);
                 if running >= max_steps {
                     continue;
@@ -1409,6 +1428,10 @@ pub fn run(
                 });
             }
             shown.update(jobs, &nodes, &state, &track, t0.elapsed(), false);
+            if expired {
+                // Settle dependencies of steps that timed out.
+                continue;
+            }
             // The soonest a step that got no licence may start again. A wait
             // that is up is not counted: such a step is ready, and if it is
             // still parked it waits for a step to end like any other, or
@@ -1418,7 +1441,13 @@ pub fn run(
             // for.
             let next_retry = (0..n)
                 .filter(|&i| matches!(state[i], State::Parked(_)))
-                .filter_map(|i| track[i].waits_until(now))
+                .filter_map(|i| {
+                    // A ready retry blocked by another running step must
+                    // still wake at expiry. With nothing running, let the
+                    // resource check below report an impossible request.
+                    let expiry = if running > 0 { track[i].deadline } else { None };
+                    track[i].waits_until(now).or(expiry)
+                })
                 .min();
             if running == 0 {
                 // Nothing is running, but a step waits to try for a licence
@@ -1488,6 +1517,14 @@ pub fn run(
                 Found::Parked(parked) => state[i] = State::Parked(parked),
                 Found::Done(mut done) => {
                     track[i].ended = t0.elapsed();
+                    // A twin may have filled the cache before the scheduled
+                    // retry. Only charge the part of the wait that elapsed.
+                    if let Some(at) = track[i].retry_at.take() {
+                        track[i].licence_waited = track[i]
+                            .licence_waited
+                            .saturating_sub(at.saturating_duration_since(Instant::now()));
+                    }
+                    track[i].denial = None;
                     if track[i].holds {
                         free_cpus.extend(track[i].cpus.drain(..));
                         for (pool, count) in &nodes[i].needs {
@@ -1506,20 +1543,27 @@ pub fn run(
                             }
                         }
                     }
-                    if let Outcome::NoLicence(message) = &done.outcome {
+                    if let Outcome::NoLicence(message, started) = &done.outcome {
                         let label = jobs[nodes[i].job].label;
-                        match no_licence_wait(&limits.licences, &mut track[i], took) {
+                        match no_licence_wait(&limits.licences, &mut track[i], *started, took) {
                             Some(wait) => {
+                                let action = if track[i].retry_at == track[i].deadline {
+                                    "licence timeout in"
+                                } else {
+                                    "trying again in"
+                                };
                                 ui.progress(&format!(
-                                    "[ wait  ] {label}: {}: {message}; trying again in {}",
+                                    "[ wait  ] {label}: {}: {message}; {action} {}",
                                     nodes[i].step.name,
                                     humantime::format_duration(wait)
                                 ));
+                                track[i].holds = false;
                                 let upstream = upstream_deps(&nodes[i], &state);
                                 state[i] = State::Parked(Parked {
                                     key: done.key.clone(),
                                     upstream,
                                 });
+                                track[i].denial = Some(Box::new(done));
                                 continue;
                             }
                             None => give_up_on_licence(&mut done, &limits.licences, &track[i]),
@@ -1567,10 +1611,18 @@ pub fn run(
 /// long it waits before it is started again, or `None` if it is not to be:
 /// the tool waits for licences itself, or nobody does, or it has gone
 /// without one for `licences.timeout`.
-fn no_licence_wait(licences: &Licences, track: &mut Track, took: Duration) -> Option<Duration> {
+fn no_licence_wait(
+    licences: &Licences,
+    track: &mut Track,
+    started: Instant,
+    took: Duration,
+) -> Option<Duration> {
     let now = Instant::now();
     track.licence_tries += 1;
-    let since = *track.licence_since.get_or_insert(now - took);
+    let since = *track.licence_since.get_or_insert(started);
+    track.deadline = licences.timeout.and_then(|max| since.checked_add(max));
+    // A cache unit may already have spent time on successful children.
+    let took = took.min(now.duration_since(started));
     // The run that got no licence is not the step's own time.
     track.busy = track.busy.saturating_sub(took);
     track.licence_waited += took;
@@ -1578,7 +1630,10 @@ fn no_licence_wait(licences: &Licences, track: &mut Track, took: Duration) -> Op
     if licences.wait != LicenceWait::Doris || timed_out {
         return None;
     }
-    let wait = licences.backoff(track.licence_tries);
+    let mut wait = licences.backoff(track.licence_tries);
+    if let Some(deadline) = track.deadline {
+        wait = wait.min(deadline.duration_since(now));
+    }
     track.retry_at = Some(now + wait);
     // It can't start before then; from then on, a wait is for a pool or a
     // slot, as for any step.
@@ -1590,17 +1645,22 @@ fn no_licence_wait(licences: &Licences, track: &mut Track, took: Duration) -> Op
 /// setup error: it never ran, so it says nothing of the design.
 fn give_up_on_licence(done: &mut Done, licences: &Licences, track: &Track) {
     let settle = |o: &mut Outcome, message: String| {
-        if let Outcome::NoLicence(_) = o {
+        if let Outcome::NoLicence(..) = o {
             *o = Outcome::SetupError(message);
         }
     };
     let message = done.outcome.message().unwrap_or_default().to_owned();
     let message = match (licences.wait, track.licence_since) {
         (LicenceWait::Doris, Some(since)) => {
-            let secs = Duration::from_secs(since.elapsed().as_secs());
+            let elapsed = since.elapsed();
+            let elapsed = if elapsed.as_secs() == 0 {
+                Duration::from_millis(elapsed.as_millis() as u64)
+            } else {
+                Duration::from_secs(elapsed.as_secs())
+            };
             format!(
                 "{message}; gave up after {} without one, over {} tries (licences.timeout)",
-                humantime::format_duration(secs),
+                humantime::format_duration(elapsed),
                 track.licence_tries
             )
         }
@@ -1618,7 +1678,7 @@ fn short(o: &Outcome) -> &'static str {
         Outcome::Passed => "pass",
         Outcome::Failed(_) => "FAIL",
         Outcome::StepError(_) => "ERROR",
-        Outcome::SetupError(_) | Outcome::NoLicence(_) => "SETUP",
+        Outcome::SetupError(_) | Outcome::NoLicence(..) => "SETUP",
         Outcome::Skipped => "skip",
     }
 }
@@ -1912,6 +1972,7 @@ fn run_exec(
     usage: &mut Usage,
     exit: &mut Option<i32>,
 ) -> Outcome {
+    let started = Instant::now();
     let outcome = run_parts(step, inv, ctx, usage, exit);
     if outcome == Outcome::Passed {
         return outcome;
@@ -1919,7 +1980,7 @@ fn run_exec(
     match no_licence(step) {
         Some(found) => {
             *exit = None;
-            Outcome::NoLicence(found)
+            Outcome::NoLicence(found, started)
         }
         None => outcome,
     }
@@ -1941,7 +2002,7 @@ fn dropped_queue_args(jobs: &[JobSteps], wait: LicenceWait) -> BTreeSet<(String,
             }
             _ => {
                 for (_, inv) in s.parts() {
-                    for q in licensing(inv).flat_map(|l| &l.queue_args) {
+                    for q in inv.queue_args() {
                         let given = inv
                             .args
                             .iter()
@@ -2361,8 +2422,9 @@ fn run_unit(
                 }
                 // The unit waits for the licence: its journal keeps the
                 // children that are done, so it starts again at this one.
-                Outcome::NoLicence(m) => {
-                    failure.get_or_insert(Outcome::NoLicence(format!("child `{name}`: {m}")));
+                Outcome::NoLicence(m, started) => {
+                    failure
+                        .get_or_insert(Outcome::NoLicence(format!("child `{name}`: {m}"), started));
                 }
                 other => {
                     failure.get_or_insert(Outcome::StepError(format!(
@@ -2700,15 +2762,11 @@ fn spawn(
     let threads = inv.granted(ctx.all_threads);
     // A licensed tool waits in the licence server's queue only if the site
     // says the tool is to wait, whoever gave the arguments that make it.
-    let queue: Vec<&String> = licensing(inv).flat_map(|l| &l.queue_args).collect();
-    for a in &inv.args {
-        let a = a.resolve(ports, threads)?;
-        if !queue.iter().any(|q| a == q.as_str()) {
-            cmd.arg(a);
-        }
+    for a in inv.args_without_queue() {
+        cmd.arg(a.resolve(ports, threads)?);
     }
     if ctx.wait == LicenceWait::Tool {
-        cmd.args(queue);
+        cmd.args(inv.queue_args());
     }
     // The command gets the whole host environment, as a tool run by hand
     // would, with the invocation's own variables on top.
@@ -4869,6 +4927,90 @@ mod run_tests {
     }
 
     #[test]
+    fn a_denied_step_can_use_its_twins_cache_entry() {
+        let root = tmp("licence-twin");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let mut limits = licences(LicenceWait::Doris, None);
+        limits.licences.retry = Duration::from_secs(5);
+        limits.licences.retry_max = limits.licences.retry;
+        let shared = |job: &str| {
+            let dir = root.join("work").join(job).join("model");
+            let inv = sh("echo model >> ../../../ran; if mkdir ../../../first; then echo 'Licensed number of users already reached' > tool.log; exit 3; fi; echo built > out.txt")
+                .tool(licensed_tool()).resource("lic", 1);
+            Step::exec("model", dir.clone(), inv).output("out", dir.join("out.txt"))
+        };
+        let (a, b) = ([shared("a")], [shared("b")]);
+        let jobs = [
+            JobSteps {
+                label: "a",
+                steps: &a,
+            },
+            JobSteps {
+                label: "b",
+                steps: &b,
+            },
+        ];
+        let result = run(
+            &Ui::new(&root),
+            &jobs,
+            &limits,
+            Some(&cache),
+            &mut |_, _| {},
+        );
+        let reports = result.jobs.iter().flatten().collect::<Vec<_>>();
+        assert!(reports.iter().all(|r| r.outcome == Outcome::Passed));
+        assert_eq!(reports.iter().filter(|r| r.cached).count(), 1);
+        let hit = reports
+            .iter()
+            .find(|r| r.cached)
+            .unwrap()
+            .timing
+            .as_ref()
+            .unwrap();
+        assert_eq!(hit.licence_waits, 1);
+        assert!(hit.resources.is_empty());
+        assert!(hit.licence_waited <= result.metrics.wall);
+        assert_eq!(ran(&root), ["model", "model"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_licence_timeout_before_the_retry_prevents_a_second_attempt() {
+        let root = tmp("licence-expiry");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let mut limits = licences(LicenceWait::Doris, Some(Duration::from_millis(200)));
+        limits.licences.retry = Duration::from_millis(600);
+        limits.licences.retry_max = limits.licences.retry;
+        let steps = [no_licence_at_first(&root, "s", 1)];
+        let reports = run_one(&root, &steps, &limits, &cache);
+        assert!(
+            matches!(&reports[0].outcome, Outcome::SetupError(m) if m.contains("licences.timeout"))
+        );
+        assert_eq!(fs::read_to_string(root.join("tries-s")).unwrap(), "x\n");
+        let again = run_one(&root, &steps, &limits, &cache);
+        assert_eq!(again[0].outcome, Outcome::Passed);
+        assert!(!again[0].cached);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn queue_flags_do_not_change_the_cache_key() {
+        let root = tmp("licence-key");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let key = |args: &[&str]| {
+            let inv = Invocation::new("sh")
+                .args(args.iter().copied())
+                .tool(licensed_tool());
+            cache
+                .key(&Step::exec("s", root.join("work/s"), inv), &[])
+                .unwrap()
+        };
+        assert_eq!(key(&["--queue", "-x", "--queue"]), key(&["-x"]));
+        assert_ne!(key(&["--queue", "-x"]), key(&["-y"]));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_step_that_gets_no_licence_gives_it_back_and_runs_again_later() {
         let root = tmp("licence-retry");
         let cache = Cache::at(root.join("cache"), &root, false);
@@ -5041,9 +5183,16 @@ mod run_tests {
     fn a_unit_whose_child_gets_no_licence_starts_again_at_that_child() {
         let root = tmp("licence-unit");
         let cache = Cache::at(root.join("cache"), &root, false);
-        let limits = licences(LicenceWait::Doris, Some(Duration::from_secs(60)));
+        let limits = licences(LicenceWait::Doris, Some(Duration::from_millis(650)));
         let dir = root.join("work/unit");
-        let first = counted(&dir, "first", "1");
+        // The first child takes longer than the timeout, but has a licence.
+        let first_dir = dir.join("work/first");
+        let first = Step::exec(
+            "first",
+            first_dir.clone(),
+            sh("echo first >> ../../ran; sleep 1; echo done > out.txt"),
+        )
+        .output("out", first_dir.join("out.txt"));
         let second = no_licence_at_first(&dir, "second", 1).after("first");
         let unit = Step::unit("unit", dir.clone(), vec![first, second]);
         let reports = run_one(&root, &[unit], &limits, &cache);
