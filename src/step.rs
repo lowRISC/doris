@@ -17,7 +17,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 
@@ -207,6 +207,21 @@ pub struct Invocation {
 }
 
 impl Invocation {
+    pub fn queue_args(&self) -> impl Iterator<Item = &String> {
+        self.tools
+            .iter()
+            .filter_map(|t| t.0.licensing())
+            .flat_map(|l| &l.queue_args)
+    }
+
+    /// Queueing is a site setting. Neither the cache key nor the command
+    /// takes queue flags from the project.
+    pub fn args_without_queue(&self) -> impl Iterator<Item = &Arg> {
+        self.args.iter().filter(
+            |a| !matches!(a, Arg::Lit(t) if self.queue_args().any(|q| t.as_os_str() == q.as_str())),
+        )
+    }
+
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Invocation {
             program: program.into(),
@@ -494,8 +509,8 @@ pub enum Outcome {
     /// The step's tool could not get a licence: its command ended, and
     /// said so, before it did anything. The scheduler starts the step again
     /// later, or gives up on it with a setup error, so a step never ends
-    /// with this outcome.
-    NoLicence(String),
+    /// with this outcome. The timestamp is when the denied command started.
+    NoLicence(String, Instant),
 }
 
 impl Outcome {
@@ -504,7 +519,7 @@ impl Outcome {
             Outcome::Passed => "passed",
             Outcome::Failed(_) => "failed",
             Outcome::StepError(_) => "step error",
-            Outcome::SetupError(_) | Outcome::NoLicence(_) => "setup error",
+            Outcome::SetupError(_) | Outcome::NoLicence(..) => "setup error",
             Outcome::Skipped => "skipped",
         }
     }
@@ -514,7 +529,7 @@ impl Outcome {
             Outcome::Failed(m)
             | Outcome::StepError(m)
             | Outcome::SetupError(m)
-            | Outcome::NoLicence(m) => Some(m),
+            | Outcome::NoLicence(m, _) => Some(m),
             Outcome::Passed | Outcome::Skipped => None,
         }
     }
@@ -526,7 +541,7 @@ impl Outcome {
             Outcome::Skipped => 1,
             Outcome::Failed(_) => 2,
             Outcome::StepError(_) => 3,
-            Outcome::SetupError(_) | Outcome::NoLicence(_) => 4,
+            Outcome::SetupError(_) | Outcome::NoLicence(..) => 4,
         }
     }
 }

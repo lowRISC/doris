@@ -281,8 +281,9 @@ impl Cache {
         };
         h.field("program");
         h.field(at.neutral(&inv.program.to_string_lossy()));
-        h.field(inv.args.len().to_string());
-        for a in &inv.args {
+        let args: Vec<_> = inv.args_without_queue().collect();
+        h.field(args.len().to_string());
+        for a in args {
             h.field(arg(a));
         }
         h.field(inv.env.len().to_string());
