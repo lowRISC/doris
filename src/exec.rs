@@ -5226,7 +5226,9 @@ mod run_tests {
     fn a_step_gives_up_on_a_licence_after_the_timeout() {
         let root = tmp("licence-timeout");
         let cache = Cache::at(root.join("cache"), &root, false);
-        let limits = licences(LicenceWait::Doris, Some(Duration::from_millis(250)));
+        let timeout = Duration::from_millis(250);
+        let limits = licences(LicenceWait::Doris, Some(timeout));
+        let started = Instant::now();
         let reports = run_one(
             &root,
             &[no_licence_at_first(&root, "s", 99)],
@@ -5242,12 +5244,19 @@ mod run_tests {
         );
         assert!(message.contains("tool.log"), "{message}");
         assert!(message.contains("(licences.timeout)"), "{message}");
-        assert!(reports[0].timing.as_ref().unwrap().licence_waits >= 2);
-        // Never cached: it never ran.
+        assert!(started.elapsed() >= timeout);
+        // A slow first launch can leave no time for a retry. Every attempt
+        // the tool actually made must be counted.
         let tries = fs::read_to_string(root.join("tries-s"))
             .unwrap()
             .lines()
             .count();
+        assert!(tries > 0);
+        assert_eq!(
+            reports[0].timing.as_ref().unwrap().licence_waits as usize,
+            tries
+        );
+        // A timeout is never cached.
         run_one(
             &root,
             &[no_licence_at_first(&root, "s", 99)],
