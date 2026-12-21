@@ -89,6 +89,8 @@ impl RunMetrics {
             })
             .collect();
         let ran: Vec<&StepReport> = run.jobs.iter().flatten().filter(|r| ran(r)).collect();
+        // A step may wait for a licence before a twin fills the cache.
+        let timed = run.jobs.iter().flatten().filter_map(|r| r.timing.as_ref());
         let cpu = |r: &&StepReport| r.timing.as_ref().and_then(|t| t.usage).map(|u| u.cpu);
         RunMetrics {
             schema: SCHEMA.to_owned(),
@@ -107,16 +109,8 @@ impl RunMetrics {
                 .map(|c| c.as_secs_f64())
                 .sum::<f64>()
                 + 0.0,
-            licence_waits: ran
-                .iter()
-                .filter_map(|r| r.timing.as_ref())
-                .map(|t| t.licence_waits)
-                .sum(),
-            licence_waited_seconds: ran
-                .iter()
-                .filter_map(|r| r.timing.as_ref())
-                .map(|t| t.licence_waited.as_secs_f64())
-                .sum::<f64>()
+            licence_waits: timed.clone().map(|t| t.licence_waits).sum(),
+            licence_waited_seconds: timed.map(|t| t.licence_waited.as_secs_f64()).sum::<f64>()
                 + 0.0,
             pools: run
                 .metrics

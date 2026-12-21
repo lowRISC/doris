@@ -238,8 +238,14 @@ impl Licences {
     /// first wait is `retry`, and each after it twice the one before, up to
     /// `retry_max`.
     pub fn backoff(&self, tries: u32) -> Duration {
-        let doubling = 2u32.saturating_pow(tries.saturating_sub(1).min(16));
-        self.retry.saturating_mul(doubling).min(self.retry_max)
+        let mut wait = self.retry;
+        for _ in 1..tries {
+            if wait >= self.retry_max {
+                return self.retry_max;
+            }
+            wait = wait.saturating_mul(2);
+        }
+        wait.min(self.retry_max)
     }
 }
 
@@ -722,6 +728,9 @@ mod tests {
         assert_eq!(s.licences.timeout, None);
         let waits: Vec<u64> = (1..=4).map(|n| s.licences.backoff(n).as_secs()).collect();
         assert_eq!(waits, [10, 20, 35, 35]);
+        let fast = set(&["licences.retry=1ms"]).unwrap().licences;
+        assert_eq!(fast.backoff(18), Duration::from_millis(131_072));
+        assert_eq!(fast.backoff(u32::MAX), fast.retry_max);
         let err = set(&["licences.wait=later"]).unwrap_err();
         assert!(format!("{err:#}").contains("not `doris`, `tool` or `fail`"));
         assert!(set(&["licences.retry=0s"]).is_err());
