@@ -755,7 +755,7 @@ enum State {
     /// Not in the cache, and waiting for what it holds from the resource
     /// pools while it runs.
     Parked(Parked),
-    Done(Done),
+    Done(Box<Done>),
 }
 
 /// A step that is to run, between being looked up and being run.
@@ -767,7 +767,7 @@ struct Parked {
 
 /// What a step's thread found.
 enum Found {
-    Done(Done),
+    Done(Box<Done>),
     Parked(Parked),
 }
 
@@ -966,7 +966,7 @@ enum Work {
 
 fn step_report(node: &Node, state: &State, track: &Track) -> StepReport {
     let done = match state {
-        State::Done(d) => d.clone(),
+        State::Done(d) => (**d).clone(),
         _ => Done::uncached(Outcome::Skipped),
     };
     let timing = (done.outcome != Outcome::Skipped).then(|| Timing {
@@ -1261,7 +1261,7 @@ pub fn run(
                         _ => false,
                     };
                     if interrupted() || nodes[i].deps.iter().any(failed) {
-                        state[i] = State::Done(Done::uncached(Outcome::Skipped));
+                        state[i] = State::Done(Box::new(Done::uncached(Outcome::Skipped)));
                         changed = true;
                     }
                 }
@@ -1300,7 +1300,7 @@ pub fn run(
                     && track[i].deadline.is_some_and(|at| Instant::now() >= at)
                 {
                     let t = &mut track[i];
-                    let mut done = *t.denial.take().expect("a retry follows a denial");
+                    let mut done = t.denial.take().expect("a retry follows a denial");
                     give_up_on_licence(&mut done, &limits.licences, t);
                     t.ended = t0.elapsed();
                     done.elapsed = t.busy;
@@ -1354,7 +1354,9 @@ pub fn run(
                             let used = in_use.entry(pool.clone()).or_insert(0);
                             *used += count;
                             let total = pools.entry(pool.clone()).or_default();
-                            total.steps += 1;
+                            if track[i].licence_tries == 0 {
+                                total.steps += 1;
+                            }
                             total.peak = total.peak.max(*used);
                         }
                         track[i].holds = true;
@@ -1413,7 +1415,7 @@ pub fn run(
                     let found = match work {
                         Work::LookUp(upstream) => {
                             match look_up(step, cache, upstream.as_deref(), &note) {
-                                Looked::Done(done) => Found::Done(*done),
+                                Looked::Done(done) => Found::Done(done),
                                 // Back to the scheduler, which knows what
                                 // the step has to wait for before it runs.
                                 Looked::Miss(key) => Found::Parked(Parked { key, upstream }),
@@ -1421,7 +1423,9 @@ pub fn run(
                         }
                         Work::Run(p) => {
                             let upstream = p.upstream.as_deref();
-                            Found::Done(execute(step, cache, p.key, upstream, &note, opts, &holds))
+                            Found::Done(Box::new(execute(
+                                step, cache, p.key, upstream, &note, opts, &holds,
+                            )))
                         }
                     };
                     let _ = tx.send((i, found, t.elapsed(), looks));
@@ -1476,7 +1480,7 @@ pub fn run(
                     done.elapsed = track[i].busy;
                     track[i].ended = t0.elapsed();
                     print_outcome(ui, jobs[nodes[i].job].label, &nodes[i].step.name, &done);
-                    state[i] = State::Done(done);
+                    state[i] = State::Done(Box::new(done));
                     stuck = true;
                 }
                 if stuck {
@@ -1563,7 +1567,7 @@ pub fn run(
                                     key: done.key.clone(),
                                     upstream,
                                 });
-                                track[i].denial = Some(Box::new(done));
+                                track[i].denial = Some(done);
                                 continue;
                             }
                             None => give_up_on_licence(&mut done, &limits.licences, &track[i]),
@@ -1580,7 +1584,7 @@ pub fn run(
     // Whatever is left never became ready, and is reported as skipped.
     for s in &mut state {
         if !matches!(s, State::Done(_)) {
-            *s = State::Done(Done::uncached(Outcome::Skipped));
+            *s = State::Done(Box::new(Done::uncached(Outcome::Skipped)));
         }
     }
     report_finished(jobs, &nodes, &state, &track, &mut reports, on_done);
@@ -1972,13 +1976,15 @@ fn run_exec(
     usage: &mut Usage,
     exit: &mut Option<i32>,
 ) -> Outcome {
-    let started = Instant::now();
-    let outcome = run_parts(step, inv, ctx, usage, exit);
+    // A service may take a long time to become ready. Count only from
+    // the launch of the part that actually reported the denial.
+    let mut starts = HashMap::new();
+    let outcome = run_parts(step, inv, ctx, usage, exit, &mut starts);
     if outcome == Outcome::Passed {
         return outcome;
     }
-    match no_licence(step) {
-        Some(found) => {
+    match no_licence(step, &starts) {
+        Some((found, started)) => {
             *exit = None;
             Outcome::NoLicence(found, started)
         }
@@ -2044,8 +2050,11 @@ fn warn_dropped_queue_args(ui: &Ui, jobs: &[JobSteps], wait: LicenceWait) {
 /// What says a tool of `step` got no licence, if anything does: the first
 /// line one of its patterns matches, in the output of the part of the step
 /// that ran it or a log the tool names, and the file.
-fn no_licence(step: &Step) -> Option<String> {
+fn no_licence(step: &Step, starts: &HashMap<Option<&str>, Instant>) -> Option<(String, Instant)> {
     for (svc, inv) in step.parts() {
+        let Some(&started) = starts.get(&svc) else {
+            continue;
+        };
         let cwd = inv.cwd.as_deref().unwrap_or(&step.dir);
         let output = match svc {
             None => vec![step.stdout(), step.stderr()],
@@ -2061,16 +2070,11 @@ fn no_licence(step: &Step) -> Option<String> {
             for path in output.iter().cloned().chain(logs) {
                 let Ok(bytes) = fs::read(&path) else { continue };
                 let text = String::from_utf8_lossy(&bytes);
-                for re in &lic.no_licence {
-                    if let Some(m) = re.find(&text) {
-                        let start = text[..m.start()].rfind('\n').map_or(0, |i| i + 1);
-                        let end = text[m.end()..]
-                            .find('\n')
-                            .map_or(text.len(), |i| m.end() + i);
-                        return Some(format!(
-                            "no licence free: {}; see {}",
-                            text[start..end].trim(),
-                            path.display()
+                for line in text.lines() {
+                    if lic.no_licence.iter().any(|re| re.is_match(line)) {
+                        return Some((
+                            format!("no licence free: {}; see {}", line.trim(), path.display()),
+                            started,
                         ));
                     }
                 }
@@ -2080,12 +2084,13 @@ fn no_licence(step: &Step) -> Option<String> {
     None
 }
 
-fn run_parts(
-    step: &Step,
+fn run_parts<'a>(
+    step: &'a Step,
     inv: &Invocation,
     ctx: Ctx,
     usage: &mut Usage,
     exit: &mut Option<i32>,
+    starts: &mut HashMap<Option<&'a str>, Instant>,
 ) -> Outcome {
     let note = ctx.note;
     // Every port is held open until all are allocated, so no two are the
@@ -2104,7 +2109,7 @@ fn run_parts(
     drop(held);
 
     let mut services: Vec<(&Service, Proc)> = Vec::new();
-    let status = start_and_run(step, inv, &ports, &mut services, ctx, usage);
+    let status = start_and_run(step, inv, &ports, &mut services, ctx, usage, starts);
     // Once the step has gone wrong nothing is worth waiting for.
     let aborted = status.is_err();
     let mut service_error = None;
@@ -2225,6 +2230,32 @@ struct ChildDone<'a> {
     children: Vec<ChildReport>,
 }
 
+/// Remove only the denied child's declared outputs. A parent directory
+/// may be a symlink, so check its destination before removing anything.
+fn discard_partial_outputs(child: &Step) -> Result<()> {
+    let dir = child.dir.canonicalize()?;
+    for output in &child.outputs {
+        let path = &output.path;
+        match fs::symlink_metadata(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+        let parent = path
+            .parent()
+            .context("output has no parent")?
+            .canonicalize()?;
+        if path.file_name().is_none() || !parent.starts_with(&dir) {
+            bail!(
+                "partial output outside the unit directory: {}",
+                path.display()
+            );
+        }
+        tree::remove(path)?;
+    }
+    Ok(())
+}
+
 /// Run one child of a cache unit: in a fresh directory of its own, or in
 /// the unit's, as it left it.
 fn run_child<'a>(child: &'a Step, ctx: Ctx) -> ChildDone<'a> {
@@ -2244,7 +2275,7 @@ fn run_child<'a>(child: &'a Step, ctx: Ctx) -> ChildDone<'a> {
             .map_err(anyhow::Error::from),
         false => fresh_dir(&child.dir),
     };
-    let outcome = match ready {
+    let mut outcome = match ready {
         Err(e) => Outcome::SetupError(format!("{e:#}")),
         Ok(()) => match &child.action {
             Action::InProcess(f) => match f(&child.dir) {
@@ -2266,6 +2297,13 @@ fn run_child<'a>(child: &'a Step, ctx: Ctx) -> ChildDone<'a> {
             Action::Group(_) => Outcome::SetupError("a composite step was not flattened".into()),
         },
     };
+    // The journal may preserve this directory for successful siblings.
+    // Never let a retry inherit a denied child's partial outputs.
+    if child.shares_dir && matches!(outcome, Outcome::NoLicence(..)) {
+        if let Err(e) = discard_partial_outputs(child) {
+            outcome = Outcome::SetupError(format!("{e:#}"));
+        }
+    }
     ChildDone {
         child,
         outcome,
@@ -2325,13 +2363,16 @@ fn run_unit(
     let mut started: HashSet<&str> = HashSet::new();
     let mut reran: HashSet<&str> = HashSet::new();
     let mut held: BTreeMap<String, u64> = BTreeMap::new();
+    // Stop launching children on either kind of failure, but let any
+    // genuine error from a running sibling take priority over a denial.
     let mut failure: Option<Outcome> = None;
+    let mut denial = None;
     let mut running = 0;
     let (tx, rx) = mpsc::channel::<ChildDone>();
     thread::scope(|scope| {
         loop {
             // Start every child that is ready and fits, in order.
-            while failure.is_none() && !interrupted() {
+            while failure.is_none() && denial.is_none() && !interrupted() {
                 let ready = order.iter().find(|c| {
                     !started.contains(c.name.as_str())
                         && c.deps.iter().all(|d| done.contains_key(d.as_str()))
@@ -2423,7 +2464,7 @@ fn run_unit(
                 // The unit waits for the licence: its journal keeps the
                 // children that are done, so it starts again at this one.
                 Outcome::NoLicence(m, started) => {
-                    failure
+                    denial
                         .get_or_insert(Outcome::NoLicence(format!("child `{name}`: {m}"), started));
                 }
                 other => {
@@ -2435,7 +2476,7 @@ fn run_unit(
             }
         }
     });
-    if let Some(failure) = failure {
+    if let Some(failure) = failure.or(denial) {
         return failure;
     }
     if interrupted() {
@@ -2554,6 +2595,7 @@ fn start_and_run<'a>(
     services: &mut Vec<(&'a Service, Proc)>,
     ctx: Ctx,
     usage: &mut Usage,
+    starts: &mut HashMap<Option<&'a str>, Instant>,
 ) -> Result<ExitStatus, Outcome> {
     let note = ctx.note;
     let started = Instant::now();
@@ -2566,8 +2608,10 @@ fn start_and_run<'a>(
             ports[svc.main_port()],
             log.display()
         ));
+        let launch = Instant::now();
         let child = spawn(&svc.invocation, i + 1, &step.dir, ports, ctx, &log, &log)
             .map_err(|e| Outcome::SetupError(format!("starting service `{}`: {e:#}", svc.name)))?;
+        starts.insert(Some(&svc.name), launch);
         services.push((svc, child));
     }
 
@@ -2639,6 +2683,7 @@ fn start_and_run<'a>(
     let out = (step.stdout(), step.stderr());
     let mut child = spawn(inv, 0, &step.dir, ports, ctx, &out.0, &out.1)
         .map_err(|e| Outcome::SetupError(format!("{e:#}")))?;
+    starts.insert(None, t);
     let deadline = step.timeout.map(|t| Instant::now() + t);
     loop {
         match child.try_wait() {
@@ -4927,6 +4972,93 @@ mod run_tests {
     }
 
     #[test]
+    fn a_commands_licence_wait_excludes_service_startup() {
+        let root = tmp("licence-service");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Doris, Some(Duration::from_millis(750)));
+        let step = no_licence_at_first(&root, "s", 1).service(Service {
+            ready: Ready::Log("^ready$".into()),
+            ready_timeout: Duration::from_secs(5),
+            ..Service::new("server", "p", sh("sleep 1.1; echo ready; sleep 30"))
+        });
+        let reports = run_one(&root, &[step], &limits, &cache);
+        assert_eq!(reports[0].outcome, Outcome::Passed);
+        assert_eq!(reports[0].timing.as_ref().unwrap().licence_waits, 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn licence_patterns_match_one_line_of_the_reporting_service() {
+        let root = tmp("licence-lines");
+        let tool = Licensed(
+            crate::tools::Licensing::new(vec![], &[r"busy\s+server".into()], vec![]).unwrap(),
+        );
+        let svc = Service::new("server", "p", sh("true").tool(tool));
+        let log = svc.log(&root);
+        let step = Step::exec("s", root.clone(), sh("true")).service(svc);
+        let started = Instant::now();
+        let starts = HashMap::from([(Some("server"), started), (None, started + POLL)]);
+        fs::write(&log, "busy\nserver\n").unwrap();
+        assert!(no_licence(&step, &starts).is_none());
+        fs::write(&log, "busy server\n").unwrap();
+        assert_eq!(no_licence(&step, &starts).unwrap().1, started);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn partial_output_cleanup_stays_in_the_unit_directory() {
+        let root = tmp("licence-output-link");
+        let dir = root.join("unit");
+        fs::create_dir(&dir).unwrap();
+        fs::write(root.join("keep"), "ok").unwrap();
+        std::os::unix::fs::symlink(&root, dir.join("link")).unwrap();
+        let child =
+            Step::exec("child", dir.clone(), sh("true")).output("out", dir.join("link/keep"));
+        assert!(discard_partial_outputs(&child).is_err());
+        assert!(root.join("keep").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_denied_child_cannot_leave_partial_outputs_for_its_retry() {
+        let root = tmp("licence-partial");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Doris, Some(Duration::from_secs(10)));
+        let dir = root.join("work/unit");
+        let first = counted(&dir, "first", "ok");
+        let inv = sh("if [ ! -f tried ]; then touch tried; echo partial > out; echo 'Licensed number of users already reached'; exit 3; fi").tool(licensed_tool());
+        let second = Step::exec("second", dir.clone(), inv)
+            .after("first")
+            .output("out", dir.join("out"));
+        let out = second.artefact("out");
+        let unit = Step::unit("unit", dir.clone(), vec![first, second]).export(&out);
+        let reports = run_one(&root, &[unit], &limits, &cache);
+        assert!(
+            matches!(&reports[0].outcome, Outcome::StepError(m) if m.contains("missing output"))
+        );
+        assert!(!dir.join("out").exists());
+        assert_eq!(ran(&dir), ["first"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_parallel_child_error_prevents_a_licence_retry() {
+        let root = tmp("licence-parallel");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Doris, Some(Duration::from_secs(10)));
+        let dir = root.join("work/unit");
+        let denied = no_licence_at_first(&dir, "denied", 1);
+        let failed = Step::exec("failed", dir.join("failed"), sh("sleep 0.4; exit 9"));
+        let unit = Step::unit("unit", dir.clone(), vec![denied, failed]);
+        let reports = run_one(&root, &[unit], &limits, &cache);
+        assert!(
+            matches!(&reports[0].outcome, Outcome::StepError(m) if m.contains("exited with code 9"))
+        );
+        assert_eq!(fs::read_to_string(dir.join("tries-denied")).unwrap(), "x\n");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_denied_step_can_use_its_twins_cache_entry() {
         let root = tmp("licence-twin");
         let cache = Cache::at(root.join("cache"), &root, false);
@@ -4968,6 +5100,12 @@ mod run_tests {
             .as_ref()
             .unwrap();
         assert_eq!(hit.licence_waits, 1);
+        let totals = crate::metrics::RunMetrics::new(&["a", "b"], &result, vec![]);
+        assert_eq!(totals.licence_waits, 1);
+        assert_eq!(
+            totals.licence_waited_seconds,
+            hit.licence_waited.as_secs_f64()
+        );
         assert!(hit.resources.is_empty());
         assert!(hit.licence_waited <= result.metrics.wall);
         assert_eq!(ran(&root), ["model", "model"]);
@@ -5020,7 +5158,19 @@ mod run_tests {
             no_licence_at_first(&root, "busy", 2),
             licensed(&root, "j", "other", 1),
         ];
-        let reports = run_one(&root, &steps, &limits, &cache);
+        let jobs = [JobSteps {
+            label: "test",
+            steps: &steps,
+        }];
+        let result = run(
+            &Ui::new(&root),
+            &jobs,
+            &limits,
+            Some(&cache),
+            &mut |_, _| {},
+        );
+        assert_eq!(used(&result, "lic").steps, 2);
+        let reports = &result.jobs[0];
         assert_eq!(
             reports[0].outcome,
             Outcome::Passed,
