@@ -19,6 +19,7 @@ doris report view               # open the reports in a browser
 ## Flows
 
 - **[TestRIG](flows/testrig.md)** checks a RISC-V core against the Sail reference model, instruction by instruction, with Xcelium or Verilator.
+- **[RTL simulation](flows/rtlsim.md)** runs a self-checking testbench for named tests and seeds.
 - **[Lint](flows/lint.md)** runs Verilator, Verible, slang and AscentLint over a design's RTL.
 - **[CDC and RDC](flows/crossing.md)** check a design's clock and reset domain crossings with Meridian CDC and Meridian RDC.
 

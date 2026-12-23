@@ -320,6 +320,17 @@ impl simulator::Guest for Verilator {
             // The run's own directory, for what the testbench writes and
             // for its coverage.
             .stage(Stage::Mkdir(req.dir.clone()));
+        if let Some(seed) = req.seed {
+            if opts
+                .run
+                .args
+                .iter()
+                .any(|a| a.starts_with("+verilator+seed+"))
+            {
+                return Err("native seed conflicts with +verilator+seed+".into());
+            }
+            inv = inv.arg(format!("+verilator+seed+{seed}"));
+        }
         if let Some(test) = &req.uvm_test {
             inv = inv.arg(format!("+UVM_TESTNAME={test}"));
         }

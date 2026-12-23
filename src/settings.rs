@@ -807,13 +807,13 @@ mod tests {
         assert!(format!("{:#}", missing.err().unwrap()).contains("plugins.path: `"));
         // A tool's directory must be for a tool some plugin provides.
         let s = Settings::load(&Sources {
-            set: vec![format!("tools.vcs.path={}", dir.display())],
+            set: vec![format!("tools.unknown_sim.path={}", dir.display())],
             ..Sources::default()
         })
         .unwrap();
         assert_eq!(
             s.check_tools().unwrap_err().to_string(),
-            "--set: tools.vcs.path: no tool is named `vcs`"
+            "--set: tools.unknown_sim.path: no tool is named `unknown_sim`"
         );
     }
 

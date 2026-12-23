@@ -1,0 +1,9 @@
+// Copyright lowRISC and contributors.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+
+{
+  schema: dv/project/1
+  configs: ["hw/design.hjson", "hw/rtlsim.hjson"]
+  cores_root: ["hw"]
+}

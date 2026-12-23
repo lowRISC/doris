@@ -415,6 +415,7 @@ impl Simulator for PluginTool {
             dir: text(&req.dir),
             build_dir: text(&req.build_dir),
             uvm_test: req.uvm_test.clone(),
+            seed: req.seed,
             coverage: req.coverage,
             waves: req.waves,
             env: req
@@ -831,6 +832,7 @@ mod tests {
             dir: "/w/run/dut".into(),
             build_dir: "/w/build".into(),
             uvm_test: None,
+            seed: None,
             coverage: false,
             waves: false,
             env: vec![],
@@ -843,6 +845,91 @@ mod tests {
             filelist: "/w/flatten/filelist.f".into(),
             flag_file: "../flatten/verible.flags".into(),
             top: Some("aes".into()),
+        }
+    }
+
+    #[test]
+    fn simulator_seed_is_optional_and_tool_specific() {
+        for (tool, flag, conflict) in [
+            ("verilator", "+verilator+seed+19", "+verilator+seed+13"),
+            ("xcelium", "-svseed 19", "-svseed"),
+            ("vcs", "+ntb_random_seed=19", "+ntb_random_seed_automatic"),
+        ] {
+            let sim = simulator(tool, &ToolOptions::default()).unwrap();
+            let mut request = run_request();
+            assert!(
+                !sim.run(&request)
+                    .unwrap()
+                    .invocation
+                    .to_string()
+                    .contains("seed")
+            );
+            request.seed = Some(19);
+            let text = sim.run(&request).unwrap().invocation.to_string();
+            assert_eq!(text.matches(flag).count(), 1, "{text}");
+            let config = serde_json::json!({(tool): {"run": {"args": [conflict]}}});
+            let other = simulator(tool, &opts(&config.to_string())).unwrap();
+            assert!(other.run(&request).is_err(), "{tool}");
+        }
+    }
+
+    #[test]
+    fn vcs_keeps_the_snapshot_and_its_companion_files_together() {
+        let sim = simulator("vcs", &ToolOptions::default()).unwrap();
+        assert_eq!(sim.features(), SimFeatures::default());
+        let mut cfg = build_request();
+        cfg.defines.push("EXAMPLE".into());
+        cfg.parameters.push(("WIDTH".into(), "8".into()));
+        let build = sim.build(&cfg).unwrap();
+        assert_eq!(build.snapshot, Path::new("/w/build/snapshot"));
+        let text = build.invocation.to_string();
+        assert!(
+            text.contains("+define+EXAMPLE") && text.contains("-pvalue+tb.WIDTH=8"),
+            "{text}"
+        );
+        assert_eq!(build.invocation.resources, [("vcs".to_owned(), 1)]);
+        let run = sim.run(&run_request()).unwrap();
+        assert!(
+            run.invocation
+                .to_string()
+                .contains("/w/build/snapshot/simv")
+        );
+        assert_eq!(run.invocation.resources, build.invocation.resources);
+        cfg.uvm = true;
+        assert!(sim.build(&cfg).is_err());
+    }
+
+    #[test]
+    fn vcs_queues_for_a_licence_only_through_its_licensing() {
+        let sim = simulator("vcs", &ToolOptions::default()).unwrap();
+        let build = sim.build(&build_request()).unwrap().invocation;
+        let run = sim.run(&run_request()).unwrap().invocation;
+        let human = "Licensed number of users already reached.";
+        let code = "FlexNet Licensing error:-4,132";
+        let feature = "Feature: VCSRuntime_Net";
+        let said = [human, code];
+        let down = "FlexNet Licensing error:-15,10. System Error: 111";
+        for inv in [&build, &run] {
+            let queue: Vec<&str> = inv.queue_args().map(String::as_str).collect();
+            assert_eq!(queue, ["+vcs+lic+wait"]);
+            let text = inv.to_string();
+            assert!(!text.contains("+vcs+lic+wait"), "{text}");
+            let licensing = inv.tools.iter().find_map(|t| t.0.licensing()).unwrap();
+            assert!(!licensing.no_licence.is_empty());
+            assert!(
+                licensing
+                    .no_licence
+                    .iter()
+                    .all(|re| !re.as_str().is_empty())
+            );
+            let matched = |line: &str| licensing.no_licence.iter().any(|re| re.is_match(line));
+            assert!(matched(human), "{human}");
+            assert!(matched(code), "{code}");
+            assert!(!matched(down), "{down}");
+            assert!(!matched(feature), "{feature}");
+            for re in &licensing.no_licence {
+                assert!(said.into_iter().any(|line| re.is_match(line)), "{re}");
+            }
         }
     }
 
@@ -1398,13 +1485,13 @@ mod tests {
             err.starts_with("tools.verilator: unknown field `lnit`"),
             "{err}"
         );
-        let unknown = opts(r#"{"vcs": {}}"#);
+        let unknown = opts(r#"{"unknown_sim": {}}"#);
         assert_eq!(
             unknown
                 .check("lint", &[Capability::Linter])
                 .unwrap_err()
                 .to_string(),
-            "tools.vcs: no tool is named `vcs`"
+            "tools.unknown_sim: no tool is named `unknown_sim`"
         );
         let wrong_flow = opts(r#"{"xcelium": {}}"#);
         assert_eq!(

@@ -1,0 +1,11 @@
+CAPI=2:
+name: demo:dv:capacity:0.1
+filesets:
+  rtl:
+    files: [capacity.sv, tb.sv]
+    file_type: systemVerilogSource
+targets:
+  default:
+    filesets: [rtl]
+    default_tool: vcs
+    toplevel: tb

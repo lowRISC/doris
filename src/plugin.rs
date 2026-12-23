@@ -626,7 +626,8 @@ mod tests {
                 "imc",
                 "doris",
                 "sail",
-                "fusesoc"
+                "fusesoc",
+                "vcs"
             ]
         );
         let verilator = registry.get("verilator").unwrap();

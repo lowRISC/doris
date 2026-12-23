@@ -445,6 +445,8 @@ pub struct SimRun {
     pub dir: PathBuf,
     pub build_dir: PathBuf,
     pub uvm_test: Option<String>,
+    /// Native RNG seed when the caller owns seed selection.
+    pub seed: Option<u32>,
     pub coverage: bool,
     /// Record waves. The build must have been asked for them too.
     pub waves: bool,
@@ -1136,10 +1138,53 @@ mod capability_tests {
                 .to_string(),
             "job `testrig/core@bare` needs UVM from its simulator, and `bare` has none"
         );
-        // The real simulators do all of it.
+        // VCS initially supports only plain SystemVerilog.
         for name in Capability::Simulator.tools().unwrap() {
             let sim = simulator(&name, &ToolOptions::default()).unwrap();
-            check_features("j", sim.as_ref(), &coverage).unwrap();
+            if name == "vcs" {
+                // The default request includes DPI. Ask for each unsupported
+                // feature by itself so an earlier diagnostic cannot mask it.
+                for (feature, req) in [
+                    (SimFeature::Dpi, request()),
+                    (
+                        SimFeature::Uvm,
+                        SimBuild {
+                            uvm: true,
+                            dpi: vec![],
+                            ..request()
+                        },
+                    ),
+                    (
+                        SimFeature::Waves,
+                        SimBuild {
+                            waves: true,
+                            dpi: vec![],
+                            ..request()
+                        },
+                    ),
+                    (
+                        SimFeature::Coverage,
+                        SimBuild {
+                            coverage: coverage.coverage.clone(),
+                            dpi: vec![],
+                            ..request()
+                        },
+                    ),
+                ] {
+                    assert_eq!(req.needs(), [feature]);
+                    assert_eq!(
+                        check_features("j", sim.as_ref(), &req)
+                            .unwrap_err()
+                            .to_string(),
+                        format!(
+                            "job `j` needs {} from its simulator, and `vcs` has none",
+                            feature.label()
+                        )
+                    );
+                }
+            } else {
+                check_features("j", sim.as_ref(), &coverage).unwrap();
+            }
         }
     }
 
@@ -1161,6 +1206,11 @@ mod capability_tests {
         // With none bound, a job has the reporter of its simulator.
         for name in Capability::Simulator.tools().unwrap() {
             let sim = simulator(&name, &opts).unwrap();
+            if name == "vcs" {
+                assert!(!sim.features().coverage);
+                assert!(default_reporter(&sim.coverage_format()).is_err());
+                continue;
+            }
             let reporter =
                 coverage_reporter(&default_reporter(&sim.coverage_format()).unwrap(), &opts)
                     .unwrap();
@@ -1174,7 +1224,8 @@ mod capability_tests {
             capabilities("verilator"),
             [Capability::Simulator, Capability::Linter]
         );
-        assert!(capabilities("vcs").is_empty());
+        assert!(capabilities("unknown_sim").is_empty());
+        assert_eq!(capabilities("vcs"), [Capability::Simulator]);
         assert_eq!(
             Capability::Linter
                 .check("xcelium")
@@ -1211,7 +1262,14 @@ mod licence_tests {
         assert_eq!(licence_pool_size(128), 16);
         assert_eq!(
             licence_pools().unwrap(),
-            ["xcelium", "ascentlint", "meridiancdc", "meridianrdc", "imc"]
+            [
+                "xcelium",
+                "ascentlint",
+                "meridiancdc",
+                "meridianrdc",
+                "imc",
+                "vcs"
+            ]
         );
     }
 }

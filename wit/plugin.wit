@@ -385,6 +385,8 @@ interface simulator {
         dir: string,
         build-dir: string,
         uvm-test: option<string>,
+        /// Native simulator random seed. Omit to preserve the tool default.
+        seed: option<u32>,
         coverage: bool,
         waves: bool,
         env: list<env-var>,

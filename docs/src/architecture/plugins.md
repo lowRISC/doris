@@ -66,3 +66,10 @@ It does not make a plugin safe to run. A plugin's plans are commands doris runs,
 `build.rs` builds the plugin crates in `plugins/` for `wasm32-unknown-unknown`, with the `plugin` profile, makes each a component with `wit-component`, and embeds them. It needs the `wasm32-unknown-unknown` standard library and `lld`, which the dev shell has. A plugin crate is a library: `build.rs` asks for a `cdylib` with `cargo rustc --crate-type cdylib`, because a native `cdylib` can't be linked with the component's export names. So a plugin's unit tests run natively, with `cargo test --workspace`.
 
 [Adding tools and flows](../development/extending.md#adding-a-tool) says how to write a plugin.
+
+### Simulator run requests
+
+The simulator's `run-request` includes an optional `seed` for the native
+random generator. Rebuild any external simulator components against the
+updated WIT definition before using them with this host. The `rtlsim`
+flow sets the field for every case. TestRIG leaves it unset.

@@ -175,6 +175,17 @@ impl simulator::Guest for Xcelium {
             }))
             .args(["-64bit", "-R", "-snapshot", SNAPSHOT])
             .args(["-l", "run.log"]);
+        if let Some(seed) = req.seed {
+            if opts
+                .run
+                .args
+                .iter()
+                .any(|a| a.to_ascii_lowercase().starts_with("-svseed"))
+            {
+                return Err("native seed conflicts with -svseed".into());
+            }
+            inv = inv.arg("-svseed").arg(seed.to_string());
+        }
         let test = req.uvm_test.as_deref().unwrap_or(COV_TEST);
         if req.coverage {
             inv = inv.args([

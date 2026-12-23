@@ -48,6 +48,7 @@ Every config file starts with a `schema` key, which says what the file is and wh
 | `dv/project/1` | Project file   |
 | `dv/design/1`  | Design file    |
 | `dv/testrig/1` | TestRIG config |
+| `dv/rtlsim/0`  | RTL simulation |
 | `dv/lint/1`    | Lint config    |
 
 **The schema decides what a file is.** A flow config file's flow comes from its `schema`, not its name, so naming it after the flow is a convention. The project and design file names are fixed, `project.*` and `design.*`, because doris looks for them by name while walking up directories. A `project.hjson` or `design.hjson` with some other schema belongs to something else and is skipped.
@@ -189,11 +190,12 @@ Two limits of reading the core files instead of running FuseSoC:
 Each flow's keys are on its own page:
 
 - [TestRIG](flows/testrig.md#what-the-config-file-controls), `dv/testrig/1`
+- [RTL simulation](flows/rtlsim.md), `dv/rtlsim/0`
 - [Lint](flows/lint.md#what-the-config-files-control), `dv/lint/1`
 
 ## Tools and roles
 
-A flow needs a tool for each of its **roles**. Lint has one role, `linter`. TestRIG has three: `dut`, the simulator; `reference`, the reference model; and `coverage`, the coverage reporter, which can be left out. A `tool` table binds tools to roles: the role's name, then a tool's name or a list of names.
+A flow needs a tool for each of its **roles**. RTL simulation uses the `simulator` role. Lint has one role, `linter`. TestRIG has three: `dut`, the simulator; `reference`, the reference model; and `coverage`, the coverage reporter, which can be left out. A `tool` table binds tools to roles: the role's name, then a tool's name or a list of names.
 
 ```hjson
 {
