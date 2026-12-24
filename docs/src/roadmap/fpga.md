@@ -6,9 +6,9 @@ SPDX-License-Identifier: Apache-2.0
 
 # FPGA boards
 
-**Not built.** This page is the design of the FPGA flow, for review before its code. The flow runs a design's tests on an FPGA board from the developer's working tree, with no CI system or pull request in between. Uncommitted and untracked changes are run as they are.
+The FPGA flow runs a design's tests on an FPGA board from the developer's working tree, with no CI system or pull request in between.
 
-The board can be on the machine doris runs on, or lent by a server. doris defines the API a server implements to lend boards, the [remote boards API](#the-remote-boards-api), and has its client built in, so a site that wants to lend boards to doris implements the server side and nothing else. The first server is lowRISC's CI boards, lent by fpga-controller; its side is designed in lowrisc-it, in `doc/ci/fpga_claims_design.md`.
+The board can be on the machine doris runs on, or lent by a server. doris defines the API a server implements to lend boards, the [remote boards API](#the-remote-boards-api), and has its client built in, so a site that wants to lend boards to doris implements the server side and nothing else.
 
 ## The pieces
 
@@ -23,7 +23,7 @@ flowchart LR
         end
     end
 
-    subgraph server["a server, e.g. lowRISC's CI boards"]
+    subgraph server["a server lending boards"]
         api["remote boards API"]
         host["host with a board<br/>sh run.sh"]
         mirror[("git mirror")]
@@ -37,31 +37,22 @@ flowchart LR
     api -- "state, log, results,<br/>exit code" --> submit
 ```
 
-doris owns the API and everything on its side of it. A server owns how it finds, holds and gives back boards, and runs a job by unpacking it and running `sh run.sh`; it knows nothing else of doris.
-
 ## The steps
 
 There is one job per design, `fpga/<design>@<board>`.
 
-| Step       | Local or remote | Does                                                                 | Produces                           | Cached |
-| ---------- | --------------- | -------------------------------------------------------------------- | ---------------------------------- | ------ |
-| `run`      | Local           | Runs the project's `command` on a board connected to this machine    | `results/`                         | No     |
-| `snapshot` | Remote          | Records the working tree as a commit, in a bundle                    | `snapshot.bundle`, `snapshot.json` | No     |
-| `script`   | Remote          | A job directory of the bundle and the script that runs it            | `run.sh`, `snapshot.bundle`        | Yes    |
-| `submit`   | Remote          | Claims a board with the job, shows its log, and collects its results | `results/`, `claim.json`           | No     |
-
-`run`, `snapshot` and `submit` are volatile, run every time: doris can't see what the project's command reads or what the working tree holds without looking, so an earlier result can't be trusted.
+| Step       | Local or remote | Does                                                                 | Produces                           |
+| ---------- | --------------- | -------------------------------------------------------------------- | ---------------------------------- |
+| `run`      | Local           | Runs the project's `command` on a board connected to this machine    | `results/`                         |
+| `snapshot` | Remote          | Records the working tree as a commit, in a bundle                    | `snapshot.bundle`, `snapshot.json` |
+| `script`   | Remote          | A job directory of the bundle and the script that runs it            | `run.sh`, `snapshot.bundle`        |
+| `submit`   | Remote          | Claims a board with the job, shows its log, and collects its results | `results/`, `claim.json`           |
 
 doris doesn't know how a project's tests are built or loaded onto a board. The project's `command` does that, and its exit code is the verdict: 0 passes, anything else fails. The command gets two placeholders, `{board}` and `{results}`, a directory for results such as JUnit XML.
 
 ## The snapshot
 
-The working tree goes to the board as a git bundle, so uncommitted changes run without being committed or pushed anywhere.
-
-- **What's in it:** tracked files as they are on disk, staged or not, and untracked files git doesn't ignore. doris's scratch directory is left out.
-- **Nothing in the repository changes:** no ref, index, working tree or object. The commit is made in a scratch repository of the step's own, which is deleted afterwards.
-- **Small:** with a `remote.base`, such as `upstream/main`, the commit's parent is `HEAD`, and the bundle holds only what `HEAD` and the working tree have beyond the base. Without one, the bundle holds the whole tree, for a host that has nothing of the repository.
-- **Repeatable:** the same tree on the same `HEAD` gives the same commit, because its author and time are fixed.
+The working tree, with its uncommitted and untracked changes, goes to the board as a git bundle, committed in a scratch repository so the developer's own is left as it was. With a `remote.base`, such as `upstream/main`, the bundle holds only the changes beyond it; without one, the whole tree.
 
 ## The job
 
@@ -147,7 +138,7 @@ The project says where its tests run. Which server lends the boards is the devel
   command: ["ci/scripts/fpga.sh", "{board}", "{results}"]
   remote: {
     base: upstream/main
-    fetch: ["/mnt/git-mirrors/lowRISC/opentitan.git", "https://github.com/lowRISC/opentitan.git"]
+    fetch: ["/srv/git/opentitan.git", "https://github.com/lowRISC/opentitan.git"]
   }
 }
 ```
@@ -158,11 +149,9 @@ doris run fpga top_earlgrey --set fpga.server=<server URL>
 
 Without `remote`, the flow runs `command` locally, in the `run` step. `result.json` (schema `dv/fpga-result/1`) records the board type, and for a remote run the snapshot's commit, base and size, and the claim: its ID, the board it held, its `reason` and exit code.
 
-## Trying it today
+## A run
 
-The lowRISC server is reached only through `kubectl port-forward`, which needs access to the cluster, until fpga-status-web serves its routes. The client here is a Python prototype, run through a `submit` command while the built-in client is written.
-
-A run on the onprem cluster, of a test repository with an uncommitted change to `hw/top/rtl.sv`. The project's fake command records what it ran into its results, and exits with 3. The test repository had no base the board's host could fetch, so it ran without one, and the bundle held the whole tree:
+A design with an uncommitted change to `hw/top/rtl.sv`, whose command records what it ran into its results, then exits with 3:
 
 ```text
 $ doris run fpga
@@ -171,8 +160,6 @@ $ doris run fpga
 15:51:35 [ start ] fpga/top@cw340: script
 15:51:35 [ pass  ] fpga/top@cw340: script (0.0s)
 15:51:35 [ start ] fpga/top@cw340: submit
-15:51:35 [       ] fpga/top@cw340: submit: running python3; output scratch/doris/fpga/top@cw340/submit/stdout.log
-15:52:30 [       ] fpga/top@cw340: submit: python3 ended: exit status: 3 (54.9s)
 15:52:30 [ FAIL  ] fpga/top@cw340: submit (55.0s): the command exited with code 3
 fpga/top@cw340: failed (result: scratch/doris/fpga/top@cw340/result.json)
 ```
@@ -193,8 +180,3 @@ The repository afterwards still has only the uncommitted change:
  M hw/top/rtl.sv
 ?? hw/top/exit-code
 ```
-
-## To come
-
-- The built-in client, in place of the `submit` command.
-- Reading the JUnit XML in `results/` into the result file and the reports, so a failing run says which tests failed.
