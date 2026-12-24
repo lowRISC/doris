@@ -12,6 +12,7 @@ A flow is one kind of verification work. It owns the shape of that work: which s
 | --------------------- | ------------------------------------------------------------------------------------------------------ | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [TestRIG](testrig.md) | A RISC-V core against a reference model, instruction by instruction                                    | `testrig.hjson` | [`model`], [`engine`], [`filelist`], [`flatten`], [`instrument`] (Verilator), [`build`], [`run`], [`coverage`] (with functional coverage) |
 | [Lint](lint.md)       | A design's RTL with Verilator, Verible, slang and AscentLint, as its core's `lint` target describes it | `lint.hjson`    | [`filelist`], [`flatten`], [`lint`]                                                                                                       |
+| [Formal](formal.md)   | Named assertions and covers with SBY or JasperGold                                                     | `formal.hjson`  | `setup`, `prove`                                                                                                                          |
 | [CDC](crossing.md)    | A design's clock domain crossings with Meridian CDC, given its constraints                             | `cdc.hjson`     | [`filelist`], [`flatten`], [`script`], [`cdc`]                                                                                            |
 | [RDC](crossing.md)    | A design's reset domain crossings with Meridian RDC, in each reset scenario                            | `rdc.hjson`     | [`filelist`], [`flatten`], [`script`], [`rdc`]                                                                                            |
 
@@ -28,7 +29,7 @@ A flow is one kind of verification work. It owns the shape of that work: which s
 [`cdc`]: ../steps/crossing.md
 [`rdc`]: ../steps/crossing.md
 
-The flows are a fixed list in doris. Synthesis and formal are [planned](../roadmap/flows.md).
+The flows are a fixed list in doris. Synthesis is [planned](../roadmap/flows.md).
 
 ## Flows and tools
 

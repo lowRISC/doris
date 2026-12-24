@@ -46,6 +46,7 @@ impl PluginTool {
     /// The tool of `plugin` as `capability`, with `options`.
     pub fn new(plugin: Arc<Plugin>, options: String, capability: Capability) -> Result<Self> {
         let wanted = match capability {
+            Capability::FormalProver => anyhow::bail!("formal provers are built in"),
             Capability::Simulator => tool::Capability::Simulator,
             Capability::ReferenceModel => tool::Capability::ReferenceModel,
             Capability::CoverageReporter => tool::Capability::CoverageReporter,

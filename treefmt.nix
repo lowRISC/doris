@@ -28,6 +28,9 @@
     ];
     includes = [
       "*.rs"
+      "*.sv"
+      "*.tcl"
+      "*.hjson"
       "*.js"
       "*.wit"
       "*.toml"

@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 
 # Flows
 
-**Built:** [TestRIG](../flows/testrig.md), [Lint](../flows/lint.md), and [CDC and RDC](../flows/crossing.md). This page lists what each still lacks, and the flows to come.
+**Built:** [TestRIG](../flows/testrig.md), [Lint](../flows/lint.md), [Formal](../flows/formal.md) (experimental), and [CDC and RDC](../flows/crossing.md). This page lists what each still lacks, and the flows to come.
 
 ## TestRIG
 
@@ -48,4 +48,6 @@ Built with Meridian CDC and Meridian RDC, each its own capability on one plugin 
 
 ## Formal
 
-JasperGold, for FPV and for connectivity checks from CSV. The result holds each property's outcome: proven, failed with a trace, unreachable or undetermined. Expected failures are applied by the flow's judge.
+The first [property verification flow](../flows/formal.md) runs a single
+SystemVerilog source with SBY or JasperGold. Future work includes multi-file
+designs, prover plugins, connectivity checks from CSV and expected failures.

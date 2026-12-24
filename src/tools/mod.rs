@@ -258,6 +258,7 @@ pub fn version_of(env: &ToolEnv, program: &str, args: &[&str]) -> Result<ToolVer
 /// A kind of work tools do, behind tool-neutral requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
+    FormalProver,
     Simulator,
     ReferenceModel,
     CoverageReporter,
@@ -271,19 +272,33 @@ pub enum Capability {
     RdcChecker,
 }
 
-/// Every tool a plugin provides, by the name config binds it by.
+/// Every tool available for a resource override, including native provers.
 pub fn names() -> Result<Vec<String>> {
     Ok(crate::plugin::registry()?
         .plugins()
         .iter()
         .map(|p| p.name.clone())
+        .chain(Capability::FormalProver.tools()?)
         .collect())
 }
 
 impl Capability {
+    // The pilot has two native prover drivers. Other roles are plugin-backed.
+    pub fn validate_binding(self, name: &str) -> Result<()> {
+        if self == Self::FormalProver {
+            if !self.tools()?.iter().any(|t| t == name) {
+                bail!("unknown formal prover `{name}`; use sby or jaspergold");
+            }
+        } else {
+            self.check(name)?;
+        }
+        Ok(())
+    }
+
     /// What a message calls a tool with the capability.
     pub fn label(self) -> &'static str {
         match self {
+            Capability::FormalProver => "formal prover",
             Capability::Simulator => "simulator",
             Capability::ReferenceModel => "reference model",
             Capability::CoverageReporter => "coverage reporter",
@@ -297,6 +312,9 @@ impl Capability {
     /// The tools with the capability, by the name config binds them by, in
     /// the order of their plugins.
     pub fn tools(self) -> Result<Vec<String>> {
+        if self == Self::FormalProver {
+            return Ok(vec!["sby".into(), "jaspergold".into()]);
+        }
         Ok(crate::plugin::registry()?
             .plugins()
             .iter()
@@ -990,6 +1008,9 @@ pub fn reference_model(name: &str, opts: &ToolOptions) -> Result<Arc<dyn Referen
 /// The capabilities the tool `name` provides: none if no plugin is for a
 /// tool of that name.
 pub fn capabilities(name: &str) -> Vec<Capability> {
+    if matches!(name, "sby" | "jaspergold") {
+        return vec![Capability::FormalProver];
+    }
     crate::plugin::registry()
         .ok()
         .and_then(|r| r.get(name))

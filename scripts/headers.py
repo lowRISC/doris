@@ -49,6 +49,9 @@ LINE_COMMENT = {
     ".nix": "#",
     ".py": "#",
     ".sh": "#",
+    ".sv": "//",
+    ".hjson": "//",
+    ".tcl": "#",
 }
 LINE_COMMENT_NAMES = {".envrc": "#", ".gitignore": "#"}
 HTML_COMMENT = {".md", ".svg", ".html"}
