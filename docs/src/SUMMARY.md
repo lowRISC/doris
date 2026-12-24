@@ -66,4 +66,4 @@ SPDX-License-Identifier: Apache-2.0
   - [Cache](roadmap/cache.md)
   - [Results](roadmap/results.md)
   - [Scheduling and remote execution](roadmap/launchers.md)
-  - [FPGA boards](roadmap/fpga.md)
+  - [FPGA](roadmap/fpga.md)
