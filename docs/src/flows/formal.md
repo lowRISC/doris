@@ -46,16 +46,18 @@ doris -C "$work" run formal fifo
 doris -C "$work" report formal
 ```
 
-`plan` previews the two steps. Add `-v` to see the command and files.
-`setup` stages the design and generates the prover script. `prove` runs
-the prover and reads the individual results. Both steps run afresh every
-time. To inspect just the inputs, use `run formal fifo --until setup`.
+`plan` previews the steps. Add `-v` to see their commands and files.
+`script` stages the design and writes the script supplied by the plugin.
+SBY runs `prove` and `cover` independently. JasperGold runs one `prove`
+command. Once all commands complete, `results` reads their reports through
+the plugin, collects traces and checks every expected property. All steps
+run afresh. To inspect the inputs alone, use `run formal fifo --until script`.
 This leaves every property unchecked and marks the report partial.
 
 After a full run open `$work/scratch/doris/formal/fifo@sby/report.html`.
 The adjacent `result.json` should show four assertions as `proven` and
 four covers as `covered`. Each trace path is relative to the job's
-`prove/` directory. Use `--debug` on the run to keep all intermediate files.
+`results/` directory. Use `--debug` on the run to keep all intermediate files.
 
 ## See a counterexample
 
@@ -67,7 +69,7 @@ doris -C "$work" run formal fifo
 ```
 
 Expect exit code 1 and a counterexample for `no_overflow`. Open
-`$work/scratch/doris/formal/fifo@sby/prove/traces/no_overflow.vcd`
+`$work/scratch/doris/formal/fifo@sby/results/traces/no_overflow.vcd`
 in a waveform viewer. Look for two accepted pushes followed by a cycle
 with `full`, `push` and `write_en` all high.
 Restore the original with `cp tests/formal/hw/fifo.sv "$work/hw/"`.
@@ -84,7 +86,7 @@ next to the source.
   tool: { prover: "sby" }
   source: fifo.sv
   clock: clk
-  jasper_reset: reset
+  tools: { jaspergold: { reset: "reset" } }
   assertions: ["no_overflow", "no_underflow", "occupancy", "ordering"]
   covers: ["push_full", "pop_empty", "exchange", "distinct_words"]
 }
@@ -97,7 +99,7 @@ labels must be unique across them. The label lists specify which results
 Doris expects. The SystemVerilog defines the actual properties and any
 assumptions. Check that each cover exercises the intended condition.
 
-The optional `timeout` limits the prove step and defaults to `"180s"`.
+The optional `timeout` limits each prover command and defaults to `"180s"`.
 The config also accepts `tags` and `resources`. Set a default prover in
 `tool.formal` in the project or select both with
 `tool: { prover: ["sby", "jaspergold"] }` in the formal config.
@@ -111,7 +113,17 @@ need a licensed installation with `jg` on your path.
 ```sh
 both=$(mktemp -d)
 cp -R tests/formal/hw tests/formal/project.hjson "$both/"
-sed 's/"sby"/["sby", "jaspergold"]/' tests/formal/hw/formal.hjson > "$both/hw/formal.hjson"
+```
+
+In `$both/hw/formal.hjson`, replace the `tool` line with
+
+```hjson
+tool: { prover: ["sby", "jaspergold"] }
+```
+
+Run the two jobs separately with
+
+```sh
 doris -C "$both" run formal fifo --tool sby
 doris -C "$both" --set pools.jaspergold=1 run formal fifo --tool jaspergold
 ```
@@ -119,7 +131,10 @@ doris -C "$both" --set pools.jaspergold=1 run formal fifo --tool jaspergold
 Omit `--tool jaspergold` from the last command to run both. Each job
 writes its own `result.json` and `report.html` under
 `$both/scratch/doris/formal/` in `fifo@sby` or `fifo@jaspergold`.
-The JasperGold job holds one `jaspergold` resource during proof.
+Only the JasperGold command holds a `jaspergold` slot. Analysis,
+elaboration, proof and trace export share a live session. When a failed
+command reports FlexNet licence exhaustion on stdout or stderr, the usual
+[licence policy](../running/index.md#waiting-for-licences) applies.
 
 ## What qualifies as a pass
 
@@ -130,9 +145,9 @@ unchecked.
 
 SBY uses the clock and initial state in the RTL. The FIFO checker waits
 until a synchronous reset has occurred. JasperGold uses the configured
-clock, the optional active-high `jasper_reset` signal for reset analysis
+clock, the optional active-high `tools.jaspergold.reset` signal for reset analysis
 and `prove -all`. Without that signal Doris uses `reset -none`.
-The example specifies `jasper_reset: reset` so JasperGold starts from
+The example sets the signal to `reset` so JasperGold starts from
 the empty queue. The FIFO checks make no assumptions about push, pop or
 input data.
 
@@ -140,5 +155,5 @@ An unreachable or undetermined property blocks a pass, as does any
 missing result. A failed assertion has a counterexample. A tool or
 parsing error gives no proof credit.
 
-These are built-in drivers. This version has no FuseSoC file list,
+Both tools implement the `formal-prover` plugin interface. This version has no FuseSoC file list,
 multi-clock support, custom reset sequences, waivers or connectivity checks.

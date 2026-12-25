@@ -47,9 +47,10 @@ pub trait Tool: Send + Sync {
 | Reference model   | Sail, as the CHERI RISC-V model                | TestRIG    |
 | Coverage reporter | IMC for Xcelium, and doris's own for Verilator | TestRIG    |
 | Linter            | Verilator, Verible, slang, AscentLint          | Lint       |
-| Source manager    | FuseSoC                                        | Every flow |
+| Source manager    | FuseSoC                                        | Core flows |
 | CDC checker       | Meridian CDC                                   | CDC        |
 | RDC checker       | Meridian RDC                                   | RDC        |
+| Formal prover     | SBY, JasperGold                                | Formal     |
 
 These are the plugins built into doris. A plugin in a site's plugin directory adds its tool to the capabilities it exports.
 
@@ -72,7 +73,7 @@ pub trait Linter: Tool {
 - **Results are tool-neutral too.** Every linter's `parse` returns `LintMessage`s, so the result file and the report are the same whichever linter ran. A `LintPlan` carries a judge of those messages, which the lint step is given as a [judge on parsed results](steps.md#completion-and-verdict).
 - **A tool that provides two capabilities is one plugin that exports both.** Verilator is a linter and a simulator in one plugin. Both have the name `verilator` and share one `tools.verilator` table of options.
 
-**The source manager is a capability, but not a role.** Every flow resolves a design's sources the same way, with the [`filelist`](../steps/filelist.md) and [`flatten`](../steps/flatten.md) steps that `tools::sources::steps` builds from the plan of the `fusesoc` plugin. Config binds no tool to it: the flows always use FuseSoC. Its knowledge of FuseSoC's files is in its plugin, like any other tool's, so its hash is in the key of both steps.
+**The source manager is a capability, but not a role.** Flows using a core resolve its sources the same way, with the [`filelist`](../steps/filelist.md) and [`flatten`](../steps/flatten.md) steps that `tools::sources::steps` builds from the plan of the `fusesoc` plugin. Config binds no tool to it: these flows use FuseSoC. Its knowledge of FuseSoC's files is in its plugin, like any other tool's, so its hash is in the key of both steps.
 
 ### Features
 

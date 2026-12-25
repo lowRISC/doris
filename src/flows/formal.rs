@@ -7,11 +7,11 @@ mod prover;
 pub mod report;
 
 use crate::{
-    config::{Resources, RoleTools, de_duration},
+    config::{Resources, RoleTools, ToolOptions, de_duration},
     exec::StepReport,
     flows::{self, Bindings, Role, StepResult},
     repo::{Design, Repo},
-    step::{Action, ExitCodes, Outcome, Precheck, Step},
+    step::{Outcome, Step},
     tools::{self, Capability, ToolEnv},
     tops,
 };
@@ -21,7 +21,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
@@ -43,7 +42,8 @@ pub struct Config {
     tool: RoleTools,
     pub source: PathBuf,
     clock: String,
-    jasper_reset: Option<String>,
+    #[serde(default)]
+    tools: ToolOptions,
     assertions: Vec<String>,
     covers: Vec<String>,
     #[serde(default, deserialize_with = "de_duration")]
@@ -71,12 +71,7 @@ pub fn check_top(d: &Design) -> Result<&str> {
 impl Config {
     pub fn validate(&self, defaults: Option<&RoleTools>) -> Result<()> {
         flows::bound(NAME, ROLES, &self.tool, defaults)?;
-        if let Some(reset) = &self.jasper_reset {
-            ensure!(
-                identifier(reset),
-                "formal needs a simple JasperGold reset name"
-            );
-        }
+        self.tools.check(NAME, &[Capability::FormalProver])?;
         ensure!(identifier(&self.clock), "formal needs a simple clock name");
         ensure!(
             !self.assertions.is_empty() && !self.covers.is_empty(),
@@ -154,58 +149,24 @@ fn job(repo: &Repo, d: &Design, cfg: &Config, b: &Bindings) -> Result<Job> {
             })
         })
         .collect();
-    let (file, script, inv) =
-        prover::driver(prover, &top, &cfg.clock, cfg.jasper_reset.as_deref())?;
-    let dir = work.join("setup");
-    let source = cfg.source.clone();
-    let text = script.clone();
-    let mut setup = Step::with_action(
-        "setup",
-        dir.clone(),
-        Action::InProcess(Box::new(move |dir| {
-            fs::copy(&source, dir.join("design.sv"))?;
-            fs::write(dir.join(file), &text)?;
-            Ok(())
-        })),
-    )
-    .param("script", script)
-    .input("source", &cfg.source)
-    .precheck(Precheck::File(cfg.source.clone()))
-    .output("design", dir.join("design.sv"))
-    .output("script", dir.join(file));
-    setup.volatile = true;
-    let proof = work.join("prove");
-    let backend = prover.to_owned();
-    let expected = properties.clone();
-    let mut check = Step::exec("prove", proof.clone(), inv)
-        .reads(&setup.artefact("design"))
-        .reads(&setup.artefact("script"))
-        .output("traces", proof.join("traces"))
-        .parsed(
-            "properties",
-            proof.join("properties.json"),
-            Arc::new(move |dir| {
-                let rows = prover::parse(&backend, &top, dir, &expected)?;
-                Ok(serde_json::to_value(rows)?)
-            }),
-        );
-    check.timeout = Some(cfg.timeout.unwrap_or(Duration::from_secs(180)));
-    check.volatile = true;
-    check.complete_on = ExitCodes::Only(if prover == "sby" {
-        vec![0, 2, 4]
-    } else {
-        vec![0]
-    });
-    check.judge = Some(Arc::new(|j| {
-        let Some(rows) = j
-            .parsed
-            .and_then(|v| serde_json::from_value::<Vec<Property>>(v.clone()).ok())
-        else {
-            return Outcome::StepError("missing property results".into());
-        };
-        prover::judge(&rows, j.code)
-    }));
-    let mut steps = vec![setup, check];
+    let provider = tools::formal_prover(prover, &cfg.tools)?;
+    let request = tools::FormalRequest {
+        source: "../script/design.sv".into(),
+        top,
+        clock: cfg.clock.clone(),
+        assertions: cfg.assertions.clone(),
+        covers: cfg.covers.clone(),
+    };
+    let plan = provider.plan(&request)?;
+    let mut steps = prover::steps(
+        provider,
+        request,
+        plan,
+        &work,
+        &cfg.source,
+        cfg.timeout.unwrap_or(Duration::from_secs(180)),
+        properties.clone(),
+    )?;
     flows::apply_resources(&mut steps, &cfg.resources, &[], &tools::names()?)?;
     Ok(Job {
         id,
@@ -264,7 +225,7 @@ impl flows::Job for Job {
     }
     fn stop_after(&mut self, step: &str) -> Result<()> {
         flows::prune(&mut self.steps, step)?;
-        if step != "prove" {
+        if step != "results" {
             self.until = Some(step.into());
         }
         Ok(())
@@ -276,11 +237,10 @@ impl flows::Job for Job {
         env: &ToolEnv,
     ) -> Result<(Outcome, PathBuf)> {
         let worst = flows::worst(reports);
-        let properties = if reports
-            .iter()
-            .any(|r| r.name == "prove" && matches!(r.outcome, Outcome::Passed | Outcome::Failed(_)))
-        {
-            serde_json::from_slice(&fs::read(self.work.join("prove/properties.json"))?)?
+        let properties = if reports.iter().any(|r| {
+            r.name == "results" && matches!(r.outcome, Outcome::Passed | Outcome::Failed(_))
+        }) {
+            serde_json::from_slice(&fs::read(self.work.join("results/properties.json"))?)?
         } else {
             self.properties.clone()
         };

@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 # Formal flow tests
 
 The [user guide](../../docs/src/flows/formal.md) uses this example.
-`cargo test -p doris` checks result parsing without external provers.
+`cargo test --workspace` checks result parsing without external provers.
 To exercise the CLI, set a fresh private output directory for each run.
 
 ```sh

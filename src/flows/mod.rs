@@ -164,9 +164,7 @@ pub fn bound<'a>(
                 (None, None) => (Vec::new(), String::new()),
             };
             for (i, name) in tools.iter().enumerate() {
-                role.capability
-                    .validate_binding(name)
-                    .with_context(|| key.clone())?;
+                role.capability.check(name).with_context(|| key.clone())?;
                 if tools[..i].contains(name) {
                     bail!("{key}: {} `{name}` is named twice", role.capability.label());
                 }

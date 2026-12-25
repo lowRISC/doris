@@ -12,7 +12,7 @@ A flow is one kind of verification work. It owns the shape of that work: which s
 | --------------------- | ------------------------------------------------------------------------------------------------------ | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | [TestRIG](testrig.md) | A RISC-V core against a reference model, instruction by instruction                                    | `testrig.hjson` | [`model`], [`engine`], [`filelist`], [`flatten`], [`instrument`] (Verilator), [`build`], [`run`], [`coverage`] (with functional coverage) |
 | [Lint](lint.md)       | A design's RTL with Verilator, Verible, slang and AscentLint, as its core's `lint` target describes it | `lint.hjson`    | [`filelist`], [`flatten`], [`lint`]                                                                                                       |
-| [Formal](formal.md)   | Named assertions and covers with SBY or JasperGold                                                     | `formal.hjson`  | `setup`, `prove`                                                                                                                          |
+| [Formal](formal.md)   | Named assertions and covers with SBY or JasperGold                                                     | `formal.hjson`  | `script`, `prove`, `cover` (SBY), `results`                                                                                               |
 | [CDC](crossing.md)    | A design's clock domain crossings with Meridian CDC, given its constraints                             | `cdc.hjson`     | [`filelist`], [`flatten`], [`script`], [`cdc`]                                                                                            |
 | [RDC](crossing.md)    | A design's reset domain crossings with Meridian RDC, in each reset scenario                            | `rdc.hjson`     | [`filelist`], [`flatten`], [`script`], [`rdc`]                                                                                            |
 
@@ -41,10 +41,11 @@ A flow has a role for each kind of tool it needs, and config binds a tool to eac
 | TestRIG | `reference` | Reference model   | `sail`, the CHERI RISC-V model                |
 | TestRIG | `coverage`  | Coverage reporter | `imc`, and `doris` for doris's own            |
 | Lint    | `linter`    | Linter            | `verilator`, `verible`, `slang`, `ascentlint` |
+| Formal  | `prover`    | Formal prover     | `sby`, `jaspergold`                           |
 | CDC     | `checker`   | CDC checker       | `meridiancdc`                                 |
 | RDC     | `checker`   | RDC checker       | `meridianrdc`                                 |
 
-FuseSoC resolves every design's sources and is used by every flow.
+Formal stages one SystemVerilog source directly. The other flows use FuseSoC to resolve design sources.
 
 Flow, role and tool names are checked when config is loaded, so `doris validate` reports an unknown one.
 

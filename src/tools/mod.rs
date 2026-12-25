@@ -272,29 +272,16 @@ pub enum Capability {
     RdcChecker,
 }
 
-/// Every tool available for a resource override, including native provers.
+/// Every tool available for a resource override.
 pub fn names() -> Result<Vec<String>> {
     Ok(crate::plugin::registry()?
         .plugins()
         .iter()
         .map(|p| p.name.clone())
-        .chain(Capability::FormalProver.tools()?)
         .collect())
 }
 
 impl Capability {
-    // The pilot has two native prover drivers. Other roles are plugin-backed.
-    pub fn validate_binding(self, name: &str) -> Result<()> {
-        if self == Self::FormalProver {
-            if !self.tools()?.iter().any(|t| t == name) {
-                bail!("unknown formal prover `{name}`; use sby or jaspergold");
-            }
-        } else {
-            self.check(name)?;
-        }
-        Ok(())
-    }
-
     /// What a message calls a tool with the capability.
     pub fn label(self) -> &'static str {
         match self {
@@ -312,9 +299,6 @@ impl Capability {
     /// The tools with the capability, by the name config binds them by, in
     /// the order of their plugins.
     pub fn tools(self) -> Result<Vec<String>> {
-        if self == Self::FormalProver {
-            return Ok(vec!["sby".into(), "jaspergold".into()]);
-        }
         Ok(crate::plugin::registry()?
             .plugins()
             .iter()
@@ -936,6 +920,60 @@ pub fn crossing_checker(
     Ok(Arc::new(tool(kind.capability(), name, opts)?))
 }
 
+/// One source staged by the flow and the expected property labels.
+pub struct FormalRequest {
+    pub source: String,
+    pub top: String,
+    pub clock: String,
+    pub assertions: Vec<String>,
+    pub covers: Vec<String>,
+}
+
+pub struct FormalPlan {
+    pub file: String,
+    pub script: String,
+    pub steps: Vec<ProverStep>,
+}
+
+pub struct ProverStep {
+    pub name: String,
+    pub command: Invocation,
+    pub complete_on: ExitCodes,
+    pub reports: Vec<String>,
+    pub trace_dir: String,
+}
+
+pub struct Observation {
+    pub name: String,
+    pub status: PropertyStatus,
+    pub trace: Option<String>,
+}
+
+pub enum PropertyStatus {
+    Proven,
+    Failed,
+    Covered,
+    Unreachable,
+    Undetermined,
+}
+
+/// The provider owns command syntax and interpretation. The flow matches
+/// observations to the expected labels and decides the overall verdict.
+pub trait FormalProver: Tool {
+    fn plan(&self, request: &FormalRequest) -> Result<FormalPlan>;
+    fn parse(
+        &self,
+        request: &FormalRequest,
+        step: &str,
+        code: i32,
+        reports: &[String],
+    ) -> Result<Vec<Observation>>;
+}
+
+pub fn formal_prover(name: &str, opts: &ToolOptions) -> Result<Arc<dyn FormalProver>> {
+    Ok(Arc::new(tool(Capability::FormalProver, name, opts)?))
+}
+
 /// The source manager `name`, with the options a flow config's `tools`
 /// gives it.
 pub fn source_manager(name: &str, opts: &ToolOptions) -> Result<Arc<dyn Sources>> {
@@ -1008,9 +1046,6 @@ pub fn reference_model(name: &str, opts: &ToolOptions) -> Result<Arc<dyn Referen
 /// The capabilities the tool `name` provides: none if no plugin is for a
 /// tool of that name.
 pub fn capabilities(name: &str) -> Vec<Capability> {
-    if matches!(name, "sby" | "jaspergold") {
-        return vec![Capability::FormalProver];
-    }
     crate::plugin::registry()
         .ok()
         .and_then(|r| r.get(name))
@@ -1232,7 +1267,14 @@ mod licence_tests {
         assert_eq!(licence_pool_size(128), 16);
         assert_eq!(
             licence_pools().unwrap(),
-            ["xcelium", "ascentlint", "meridiancdc", "meridianrdc", "imc"]
+            [
+                "xcelium",
+                "ascentlint",
+                "meridiancdc",
+                "meridianrdc",
+                "imc",
+                "jaspergold"
+            ]
         );
     }
 }

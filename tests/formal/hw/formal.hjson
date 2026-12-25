@@ -7,7 +7,7 @@
   tool: { prover: "sby" }
   source: fifo.sv
   clock: clk
-  jasper_reset: reset
+  tools: { jaspergold: { reset: "reset" } }
   assertions: ["no_overflow", "no_underflow", "occupancy", "ordering"]
   covers: ["push_full", "pop_empty", "exchange", "distinct_words"]
 }
