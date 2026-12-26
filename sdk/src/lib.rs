@@ -199,6 +199,20 @@ pub fn flexnet_no_licence() -> Vec<String> {
     FLEXNET_NO_LICENCE.iter().map(|p| (*p).to_owned()).collect()
 }
 
+/// A name that is safe to put in the script as it is.
+pub fn check_identifier(what: &str, name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("{what} `{name}` is not a simple identifier"))
+    }
+}
+
 /// A tool's options from their JSON. A tool's `Options` type denies unknown
 /// fields, so a table with a mistake in it is an error when config loads.
 pub fn options<T: DeserializeOwned>(json: &str) -> Result<T, String> {

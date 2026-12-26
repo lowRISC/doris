@@ -23,8 +23,8 @@ use super::{
     SourcesSetupPlan, Tool, ToolEnv, ToolVersion, program, sources::FilelistFormat,
 };
 use crate::plugin::{
-    Plugin, Scope, coverage_reporter as cov, crossing_checker as xc, linter as lint,
-    reference_model as model, simulator as sim, sources as src, tool, types,
+    Plugin, Scope, coverage_reporter as cov, crossing_checker as xc, formal_prover as fp,
+    linter as lint, reference_model as model, simulator as sim, sources as src, tool, types,
 };
 use crate::step::{
     Action, Arg, ExitCodes, HostEnv, Invocation, Judge, Judging, Outcome, Precheck, Stage, Step,
@@ -46,6 +46,7 @@ impl PluginTool {
     /// The tool of `plugin` as `capability`, with `options`.
     pub fn new(plugin: Arc<Plugin>, options: String, capability: Capability) -> Result<Self> {
         let wanted = match capability {
+            Capability::FormalProver => tool::Capability::FormalProver,
             Capability::Simulator => tool::Capability::Simulator,
             Capability::ReferenceModel => tool::Capability::ReferenceModel,
             Capability::CoverageReporter => tool::Capability::CoverageReporter,
@@ -604,6 +605,74 @@ impl Sources for PluginTool {
                 .map(|o| (o.name, PathBuf::from(o.path)))
                 .collect(),
         })
+    }
+}
+
+fn formal_request(r: &super::FormalRequest) -> fp::FormalRequest {
+    fp::FormalRequest {
+        source: r.source.clone(),
+        top: r.top.clone(),
+        clock: r.clock.clone(),
+        assertions: r.assertions.clone(),
+        covers: r.covers.clone(),
+    }
+}
+
+impl super::FormalProver for PluginTool {
+    fn plan(&self, req: &super::FormalRequest) -> Result<super::FormalPlan> {
+        let plan = self.planned(self.plugin.call(None, |c| {
+            let (p, store) = c.formal_prover()?;
+            p.call_plan(store, &self.options, &formal_request(req))
+        }))?;
+        Ok(super::FormalPlan {
+            file: plan.file,
+            script: plan.script,
+            steps: plan
+                .steps
+                .into_iter()
+                .map(|s| super::ProverStep {
+                    name: s.name,
+                    command: self.invocation(s.command),
+                    complete_on: exit_codes(s.complete_on),
+                    reports: s.reports,
+                    trace_dir: s.trace_dir,
+                })
+                .collect(),
+        })
+    }
+    fn parse(
+        &self,
+        req: &super::FormalRequest,
+        step: &str,
+        code: i32,
+        reports: &[String],
+    ) -> Result<Vec<super::Observation>> {
+        use super::PropertyStatus;
+        let rows = self.planned(self.plugin.call(None, |c| {
+            let (p, store) = c.formal_prover()?;
+            p.call_parse(
+                store,
+                &self.options,
+                &formal_request(req),
+                step,
+                code,
+                reports,
+            )
+        }))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| super::Observation {
+                name: r.name,
+                trace: r.trace,
+                status: match r.status {
+                    fp::PropertyStatus::Proven => PropertyStatus::Proven,
+                    fp::PropertyStatus::Failed => PropertyStatus::Failed,
+                    fp::PropertyStatus::Covered => PropertyStatus::Covered,
+                    fp::PropertyStatus::Unreachable => PropertyStatus::Unreachable,
+                    fp::PropertyStatus::Undetermined => PropertyStatus::Undetermined,
+                },
+            })
+            .collect())
     }
 }
 

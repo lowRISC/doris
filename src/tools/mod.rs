@@ -258,6 +258,7 @@ pub fn version_of(env: &ToolEnv, program: &str, args: &[&str]) -> Result<ToolVer
 /// A kind of work tools do, behind tool-neutral requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Capability {
+    FormalProver,
     Simulator,
     ReferenceModel,
     CoverageReporter,
@@ -271,7 +272,7 @@ pub enum Capability {
     RdcChecker,
 }
 
-/// Every tool a plugin provides, by the name config binds it by.
+/// Every tool available for a resource override.
 pub fn names() -> Result<Vec<String>> {
     Ok(crate::plugin::registry()?
         .plugins()
@@ -284,6 +285,7 @@ impl Capability {
     /// What a message calls a tool with the capability.
     pub fn label(self) -> &'static str {
         match self {
+            Capability::FormalProver => "formal prover",
             Capability::Simulator => "simulator",
             Capability::ReferenceModel => "reference model",
             Capability::CoverageReporter => "coverage reporter",
@@ -918,6 +920,60 @@ pub fn crossing_checker(
     Ok(Arc::new(tool(kind.capability(), name, opts)?))
 }
 
+/// One source staged by the flow and the expected property labels.
+pub struct FormalRequest {
+    pub source: String,
+    pub top: String,
+    pub clock: String,
+    pub assertions: Vec<String>,
+    pub covers: Vec<String>,
+}
+
+pub struct FormalPlan {
+    pub file: String,
+    pub script: String,
+    pub steps: Vec<ProverStep>,
+}
+
+pub struct ProverStep {
+    pub name: String,
+    pub command: Invocation,
+    pub complete_on: ExitCodes,
+    pub reports: Vec<String>,
+    pub trace_dir: String,
+}
+
+pub struct Observation {
+    pub name: String,
+    pub status: PropertyStatus,
+    pub trace: Option<String>,
+}
+
+pub enum PropertyStatus {
+    Proven,
+    Failed,
+    Covered,
+    Unreachable,
+    Undetermined,
+}
+
+/// The provider owns command syntax and interpretation. The flow matches
+/// observations to the expected labels and decides the overall verdict.
+pub trait FormalProver: Tool {
+    fn plan(&self, request: &FormalRequest) -> Result<FormalPlan>;
+    fn parse(
+        &self,
+        request: &FormalRequest,
+        step: &str,
+        code: i32,
+        reports: &[String],
+    ) -> Result<Vec<Observation>>;
+}
+
+pub fn formal_prover(name: &str, opts: &ToolOptions) -> Result<Arc<dyn FormalProver>> {
+    Ok(Arc::new(tool(Capability::FormalProver, name, opts)?))
+}
+
 /// The source manager `name`, with the options a flow config's `tools`
 /// gives it.
 pub fn source_manager(name: &str, opts: &ToolOptions) -> Result<Arc<dyn Sources>> {
@@ -1211,7 +1267,14 @@ mod licence_tests {
         assert_eq!(licence_pool_size(128), 16);
         assert_eq!(
             licence_pools().unwrap(),
-            ["xcelium", "ascentlint", "meridiancdc", "meridianrdc", "imc"]
+            [
+                "xcelium",
+                "ascentlint",
+                "meridiancdc",
+                "meridianrdc",
+                "imc",
+                "jaspergold"
+            ]
         );
     }
 }

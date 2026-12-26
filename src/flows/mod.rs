@@ -5,6 +5,7 @@
 //! Flows own the shape of the work: which steps exist and how they connect.
 
 pub mod crossing;
+pub mod formal;
 pub mod lint;
 pub mod testrig;
 
@@ -680,6 +681,7 @@ pub fn git_revision(root: &Path) -> Option<String> {
 
 /// A result file of any flow this doris can report on.
 pub enum JobResult {
+    Formal(formal::FormalResult),
     Testrig(testrig::TestrigResult),
     Lint(lint::LintResult),
     /// CDC or RDC, as its schema says.
@@ -696,16 +698,18 @@ impl JobResult {
         let header: Header = serde_json::from_slice(json).context("not a result file")?;
         match header.schema.as_str() {
             testrig::RESULT_SCHEMA => Ok(JobResult::Testrig(serde_json::from_slice(json)?)),
+            formal::RESULT_SCHEMA => Ok(JobResult::Formal(formal::parse_result(json)?)),
             lint::RESULT_SCHEMA => Ok(JobResult::Lint(serde_json::from_slice(json)?)),
             crossing::CDC_RESULT_SCHEMA | crossing::RDC_RESULT_SCHEMA => {
                 Ok(JobResult::Crossing(serde_json::from_slice(json)?))
             }
             other => bail!(
-                "its schema is `{other}`, and this doris reports on `{}`, `{}`, `{}` and `{}`",
+                "its schema is `{other}`, and this doris reports on `{}`, `{}`, `{}`, `{}` and `{}`",
                 testrig::RESULT_SCHEMA,
                 lint::RESULT_SCHEMA,
                 crossing::CDC_RESULT_SCHEMA,
-                crossing::RDC_RESULT_SCHEMA
+                crossing::RDC_RESULT_SCHEMA,
+                formal::RESULT_SCHEMA
             ),
         }
     }
@@ -714,6 +718,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(r) => &r.job,
             JobResult::Lint(r) => &r.job,
+            JobResult::Formal(r) => &r.job,
             JobResult::Crossing(r) => &r.job,
         }
     }
@@ -723,6 +728,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(_) => "testrig",
             JobResult::Lint(_) => "lint",
+            JobResult::Formal(_) => formal::NAME,
             JobResult::Crossing(r) => r.kind().name(),
         }
     }
@@ -731,6 +737,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(r) => &r.outcome,
             JobResult::Lint(r) => &r.outcome,
+            JobResult::Formal(r) => &r.outcome,
             JobResult::Crossing(r) => &r.outcome,
         }
     }
@@ -739,6 +746,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(r) => &r.steps,
             JobResult::Lint(r) => &r.steps,
+            JobResult::Formal(r) => &r.steps,
             JobResult::Crossing(r) => &r.steps,
         }
     }
@@ -748,6 +756,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(r) => testrig::report::job_page(r, links),
             JobResult::Lint(r) => lint::report::job_page(r, links),
+            JobResult::Formal(r) => formal::report::job_page(r, links),
             JobResult::Crossing(r) => crossing::report::job_page(r, links),
         }
     }
@@ -777,7 +786,16 @@ pub fn run_index(title: &str, about: &[(&str, String)], results: &[JobResult]) -
             _ => None,
         })
         .collect();
-    if !testrig.is_empty() {
+    let formal: Vec<_> = results
+        .iter()
+        .filter_map(|r| match r {
+            JobResult::Formal(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    if !formal.is_empty() {
+        Some(formal::report::run_index(title, about, &formal))
+    } else if !testrig.is_empty() {
         Some(testrig::report::run_index(title, about, &testrig))
     } else if !lint.is_empty() {
         Some(lint::report::run_index(title, about, &lint))
@@ -806,6 +824,7 @@ mod tests {
             lint: None,
             cdc: None,
             rdc: None,
+            formal: None,
         }
     }
 

@@ -889,6 +889,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-jaspergold"
+version = "0.1.0"
+dependencies = [
+ "doris-plugin",
+ "serde",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "plugin-meridian"
 version = "0.1.0"
 dependencies = [
@@ -918,6 +927,16 @@ version = "0.1.0"
 dependencies = [
  "doris-plugin",
  "serde",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "plugin-sby"
+version = "0.1.0"
+dependencies = [
+ "doris-plugin",
+ "serde",
+ "serde_json",
  "wit-bindgen",
 ]
 

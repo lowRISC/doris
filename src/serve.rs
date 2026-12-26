@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::flows::{self, JobResult, crossing, lint, testrig};
+use crate::flows::{self, JobResult, crossing, formal, lint, testrig};
 use crate::gc::{self, Root};
 use crate::metrics::RunMetrics;
 use crate::metrics::report as metrics;
@@ -606,6 +606,12 @@ const FLOWS: &[Flow] = &[
         title: "Lint",
         latest_index: lint::report::latest_index,
         latest_job: lint::report::latest_job,
+    },
+    Flow {
+        dir: "formal",
+        title: "Formal",
+        latest_index: formal::report::latest_index,
+        latest_job: formal::report::latest_job,
     },
     Flow {
         dir: "cdc",
