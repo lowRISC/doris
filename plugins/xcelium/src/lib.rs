@@ -66,6 +66,7 @@ impl tool::Guest for Xcelium {
             licensing: Some(Licensing {
                 queue_args: vec!["-licqueue".into()],
                 no_licence: flexnet_no_licence(),
+                licence_resumed: vec![],
                 logs: vec![],
             }),
         }
@@ -95,6 +96,7 @@ impl tool::Guest for Xcelium {
 impl simulator::Guest for Xcelium {
     fn features(_opts: String) -> SimFeatures {
         SimFeatures {
+            code_coverage: false,
             coverage: true,
             waves: true,
             dpi: true,

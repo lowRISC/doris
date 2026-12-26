@@ -241,10 +241,13 @@ interface tool {
         /// tool's commands with `licences.wait = tool`, and otherwise takes
         /// them out, wherever they come from.
         queue-args: list<string>,
-        /// Regular expressions, any of which in the output of a command
-        /// that did not pass means no licence was free: not that the tool
-        /// or the design went wrong. Each is matched line by line.
+        /// A match in a failed command's output indicates a licence denial.
+        /// These regular expressions match one line at a time.
         no-licence: list<string>,
+        /// Only on the command's standard error, a later match without
+        /// a denial clears earlier denials on that stream. Empty for tools
+        /// without an unambiguous signal that execution resumed.
+        licence-resumed: list<string>,
         /// Logs the tool writes besides its standard output and error,
         /// relative to the command's working directory, that `no-licence`
         /// is looked for in.
@@ -330,6 +333,7 @@ interface simulator {
     use types.{invocation, env-var, callback, named-path};
 
     record sim-features {
+        code-coverage: bool,
         coverage: bool,
         waves: bool,
         dpi: bool,
@@ -337,6 +341,7 @@ interface simulator {
     }
 
     record coverage {
+        code: bool,
         functional: bool,
         /// Scopes to collect coverage in. Empty means the tool default.
         scopes: list<string>,
@@ -348,6 +353,7 @@ interface simulator {
     }
 
     record build-request {
+        cocotb-root: option<string>,
         dir: string,
         /// The directory of the prepare step, if the simulator has one.
         prepare-dir: string,
@@ -422,6 +428,9 @@ interface coverage-reporter {
         dir: string,
         /// The run's data, from the simulator's `coverage-db.run`.
         database: string,
+        /// When present, also merge these databases of the same snapshot.
+        /// An empty list requests a checked, single-case database.
+        merge: option<list<string>>,
     }
 
     variant report-action {

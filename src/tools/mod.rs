@@ -197,6 +197,8 @@ pub struct Licensing {
     pub queue_args: Vec<String>,
     /// Any of these in the tool's output means no licence was free.
     pub no_licence: Vec<regex::Regex>,
+    /// Signals that an earlier denial on the command's stderr was resolved.
+    pub licence_resumed: Vec<regex::Regex>,
     /// Logs, relative to the command's working directory, they are looked
     /// for in besides its standard output and error.
     pub logs: Vec<String>,
@@ -204,19 +206,27 @@ pub struct Licensing {
 
 impl Licensing {
     /// Each pattern compiled, matched line by line.
-    pub fn new(queue_args: Vec<String>, no_licence: &[String], logs: Vec<String>) -> Result<Self> {
-        let no_licence = no_licence
-            .iter()
-            .map(|p| {
-                regex::RegexBuilder::new(p)
-                    .multi_line(true)
-                    .build()
-                    .map_err(|e| anyhow!("licensing pattern `{p}`: {e}"))
-            })
-            .collect::<Result<_>>()?;
+    pub fn new(
+        queue_args: Vec<String>,
+        no_licence: &[String],
+        licence_resumed: &[String],
+        logs: Vec<String>,
+    ) -> Result<Self> {
+        let compile = |patterns: &[String]| {
+            patterns
+                .iter()
+                .map(|p| {
+                    regex::RegexBuilder::new(p)
+                        .multi_line(true)
+                        .build()
+                        .map_err(|e| anyhow!("licensing pattern `{p}`: {e}"))
+                })
+                .collect::<Result<_>>()
+        };
         Ok(Licensing {
             queue_args,
-            no_licence,
+            no_licence: compile(no_licence)?,
+            licence_resumed: compile(licence_resumed)?,
             logs,
         })
     }
@@ -323,10 +333,12 @@ impl Capability {
     }
 }
 
-/// Functional coverage wanted from a simulator.
+/// Coverage wanted from a simulator.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Coverage {
+    #[serde(default)]
+    pub code: bool,
     #[serde(default)]
     pub functional: bool,
     /// Scopes (modules) to collect coverage in. Empty means the tool default.
@@ -337,6 +349,7 @@ pub struct Coverage {
 /// Something a simulator can do that not every simulator can.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SimFeature {
+    CodeCoverage,
     Coverage,
     Waves,
     Dpi,
@@ -347,6 +360,7 @@ impl SimFeature {
     pub fn label(self) -> &'static str {
         match self {
             SimFeature::Coverage => "functional coverage",
+            SimFeature::CodeCoverage => "code coverage",
             SimFeature::Waves => "waves",
             SimFeature::Dpi => "DPI",
             SimFeature::Uvm => "UVM",
@@ -358,6 +372,7 @@ impl SimFeature {
 /// asks for more fails before anything runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SimFeatures {
+    pub code_coverage: bool,
     pub coverage: bool,
     pub waves: bool,
     pub dpi: bool,
@@ -368,6 +383,7 @@ impl SimFeatures {
     pub fn has(&self, feature: SimFeature) -> bool {
         match feature {
             SimFeature::Coverage => self.coverage,
+            SimFeature::CodeCoverage => self.code_coverage,
             SimFeature::Waves => self.waves,
             SimFeature::Dpi => self.dpi,
             SimFeature::Uvm => self.uvm,
@@ -377,6 +393,7 @@ impl SimFeatures {
 
 /// Compile and elaborate a filelist into a snapshot. Tool-neutral.
 pub struct SimBuild {
+    pub cocotb_root: Option<PathBuf>,
     pub dir: PathBuf,
     /// The directory of the step `SimBuildPlan::prepare` gives, if the
     /// simulator has one.
@@ -401,6 +418,10 @@ impl SimBuild {
             (
                 self.coverage.as_ref().is_some_and(|c| c.functional),
                 SimFeature::Coverage,
+            ),
+            (
+                self.coverage.as_ref().is_some_and(|c| c.code),
+                SimFeature::CodeCoverage,
             ),
             (self.waves, SimFeature::Waves),
             (!self.dpi.is_empty(), SimFeature::Dpi),
@@ -491,6 +512,8 @@ pub struct CoverageReport {
     pub dir: PathBuf,
     /// The run's data, from `CoverageDb::run`.
     pub database: PathBuf,
+    /// Additional databases from the same build for a merged report.
+    pub merge: Option<Vec<PathBuf>>,
 }
 
 pub struct CoverageReportPlan {
@@ -1093,6 +1116,7 @@ mod capability_tests {
 
     fn request() -> SimBuild {
         SimBuild {
+            cocotb_root: None,
             dir: "/w/build".into(),
             prepare_dir: "/w/instrument".into(),
             filelist: "/w/flatten/filelist.f".into(),
@@ -1111,6 +1135,7 @@ mod capability_tests {
         check_features("testrig/core@bare", &Bare, &request()).unwrap();
         let coverage = SimBuild {
             coverage: Some(Coverage {
+                code: false,
                 functional: true,
                 scopes: vec![],
             }),
@@ -1138,22 +1163,23 @@ mod capability_tests {
                 .to_string(),
             "job `testrig/core@bare` needs UVM from its simulator, and `bare` has none"
         );
-        // VCS initially supports only plain SystemVerilog.
         for name in Capability::Simulator.tools().unwrap() {
             let sim = simulator(&name, &ToolOptions::default()).unwrap();
             if name == "vcs" {
+                check_features(
+                    "j",
+                    sim.as_ref(),
+                    &SimBuild {
+                        uvm: true,
+                        dpi: vec![],
+                        ..request()
+                    },
+                )
+                .unwrap();
                 // The default request includes DPI. Ask for each unsupported
                 // feature by itself so an earlier diagnostic cannot mask it.
                 for (feature, req) in [
                     (SimFeature::Dpi, request()),
-                    (
-                        SimFeature::Uvm,
-                        SimBuild {
-                            uvm: true,
-                            dpi: vec![],
-                            ..request()
-                        },
-                    ),
                     (
                         SimFeature::Waves,
                         SimBuild {

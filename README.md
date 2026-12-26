@@ -38,6 +38,24 @@ The [RTL simulation flow](docs/src/flows/rtlsim.md) runs self-checking testbench
 
 FuseSoC resolves every design's sources across flows. Synthesis, CDC, RDC and formal flows are planned; the roadmap in the documentation lists them with everything else that is designed but not built.
 
+## Try the FIFO simulation
+
+With `doris`, FuseSoC and Verilator on your path, run the capacity test
+from the root of this checkout. The test checks that an eight-entry FIFO
+accepts eight writes and rejects the ninth.
+
+```sh
+work=$(mktemp -d)
+cp -R tests/rtlsim/hw tests/rtlsim/project.hjson "$work/"
+doris -C "$work" plan rtlsim fifo --tool verilator --test capacity --seed 42
+doris -C "$work" run rtlsim fifo --tool verilator --test capacity --seed 42
+```
+
+Look for `DORIS PASS capacity 42 11` in
+`$work/scratch/doris/rtlsim/fifo@verilator/run-capacity-42/stdout.log`.
+The [RTL simulation guide](docs/src/flows/rtlsim.md) shows how to run both
+configured seeds and inspect their individual and merged coverage.
+
 ## Compatibility
 
 - **Linux, macOS and Windows.** Enforcing what a step holds, with cgroups, is Linux only, as are some of the EDA tools doris drives. See [Where doris runs](https://lowrisc.github.io/doris/reference/cli.html#where-doris-runs). doris needs `git` on `PATH`, and expects the project to be a git checkout.

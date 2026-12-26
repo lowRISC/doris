@@ -38,6 +38,26 @@ The run executes one case, `run-capacity-42`. Its record is
 should contain `DORIS PASS capacity 42 11` exactly once, on its own line.
 Other lines, such as the Verilator summary, may also appear.
 
+### Collect code coverage for two seeds
+
+Continue with the temporary project above. Use Verilator with line, branch,
+toggle and FSM coverage support, such as 5.054. The example has no covergroups,
+so request code coverage only. Leave out `--seed` to use the configured seeds
+7 and 19. Run from the same checkout root.
+
+```sh
+sed 's/dut: {/dut: { coverage: { code: true },/' tests/rtlsim/hw/rtlsim.hjson > "$work/hw/rtlsim.hjson"
+doris -C "$work" run rtlsim fifo --tool verilator --test capacity
+job="$work/scratch/doris/rtlsim/fifo@verilator"
+cat "$job/coverage/summary.json"
+```
+
+Find the two cases in the summary. Each should have 11 checks. Compare
+`run-capacity-7/coverage.dat` and `run-capacity-19/coverage.dat` with
+`merge/code.json`. A point hit by both cases contributes once to the merged
+hit count. The earlier run with seed 42 is outside this selection.
+See [Coverage](#coverage) for the available metrics and their limits.
+
 ## Configure the design
 
 Save the following as `rtlsim.hjson` under the design and include its path in the project file’s `configs` list.
@@ -57,11 +77,11 @@ Save the following as `rtlsim.hjson` under the design and include its path in th
 The `simulator` role can also come from `tool.rtlsim` in the project file.
 The core's default target provides the testbench sources. The flow accepts
 `dut.defines`, `dut.parameters`, `dut.waves`, `tags`, `resources` and tool options.
-This version excludes UVM, external DPI sources, `dut.test` and coverage.
+External DPI sources and `dut.test` are unsupported.
 Bind one simulator or use `tool: { simulator: ["verilator", "xcelium", "vcs"] }`
 to create three jobs. Each tool must be available in the execution environment.
-The VCS plugin builds plain SystemVerilog and stores the executable and its
-companion files together. It requires a compatible shell and host compiler
+The VCS plugin builds SystemVerilog with optional UVM 1.2 and stores the
+executable and its companion files together. It requires a compatible shell and host compiler
 toolchain. Its plugin has no wave recording support. Xcelium and VCS hold a
 licence resource during both build and run. Allow time for licence checkout.
 
@@ -170,6 +190,78 @@ streams for conflicting protocol lines and known diagnostics. A missing,
 duplicate or mismatched completion fails the step. An unexplained nonzero
 exit is a step error. A bench is responsible for surfacing every failing
 check through this protocol. The judge cannot infer that a comparison ran.
+
+## Coverage
+
+Opt in under `dut`. A Verilator example requesting both kinds is
+
+```hjson
+dut: {
+  core: "demo:dv:capacity"
+  top: "tb"
+  coverage: { functional: true, scopes: ["capacity"], code: true }
+}
+```
+
+This example requires a covergroup in the capacity module. The unmodified
+FIFO has none. For that fixture use `coverage: { code: true }`. With
+`functional: true`, the existing Verilator instrumentation rewrites supported
+module covergroup bins. The `scopes` list selects functional coverage only.
+Missing scopes, unsupported constructs listed by the instrumenter and empty
+functional summaries prevent a successful collection. Each
+`report-run-TEST-SEED` uses the simulator's default reporter. Xcelium uses
+IMC for functional summaries and retains separate case databases.
+
+Verilator code coverage enables line, branch, toggle and FSM instrumentation.
+Use a version with all four flags (tested with 5.054). Counts describe native
+coverage points for the compiled snapshot, including any bench logic.
+A metric without emitted points is absent. It has no measured denominator.
+The `merge` step combines only the selected cases of one build. It checks
+the complete native point keys before adding counts and writes
+`merge/merged.dat` and `merge/code.json`. Each run retains its own
+`coverage.dat`. IMC merging and VCS coverage are unavailable.
+
+A successful collection writes `coverage/summary.json` and a `coverage` object
+in the job result. Each observation names its case, seed and check count.
+When reading a Verilator result, Doris checks that the merged report and
+each case have the same metrics, functional scopes and denominators. Each
+merged hit count must be at least the highest individual count and at most
+the sum across cases. These checks catch contradictory summaries. Use the
+native databases to establish exactly which points overlap.
+`merged` is null without a merged database. A zero hit count is a measurement.
+A missing report is not. Inspect the current result before using files left
+by earlier selections or partial runs. Consumers that validate exact step or
+field lists must support these additional records before ingesting covered
+runs. The collection makes no decision about requirement satisfaction.
+
+## UVM and cocotb
+
+With `dut.uvm: true`, Verilator, VCS and Xcelium select the case by
+`+UVM_TESTNAME`. VCS adds `-ntb_opts uvm-1.2` to UVM builds. Set a default timescale in
+`vcs.build.args` if the testbench declares one and the UVM package has none.
+Set `UVM_HOME` for Verilator. Emit the usual completion
+line, plus one zero summary each for `UVM_ERROR` and `UVM_FATAL`. Any
+error or fatal diagnostic still fails the case. Zero counts of caught or
+demoted UVM errors and fatals are allowed separately. They do not satisfy
+the two required summary counts.
+
+For a single cocotb 1.9 Python module on Linux, set `cocotb: "bench.py"`
+beside `dut` in the flow config. The path is relative to that file.
+Use Verilator, set `dut.top` to the module driven by Python and use the
+decorated test function name as the Doris case name. Use numeric seeds.
+The pilot excludes UVM and wave recording in this mode.
+
+```sh
+export COCOTB_ROOT="$(cocotb-config --prefix)/cocotb"
+export LIBPYTHON_LOC="$(cocotb-config --libpython)"
+doris run rtlsim fifo
+```
+
+The standard completion protocol still applies. The simulation must also
+produce a fresh `results.xml` with one passing test matching the Python
+module, function and random seed. Python cases rerun even if a previous
+run passed, since imported helpers may have changed. The simulator build
+is shared.
 
 ## Reading results
 

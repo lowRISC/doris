@@ -212,6 +212,7 @@ impl linter::Guest for Verilator {
 impl simulator::Guest for Verilator {
     fn features(_opts: String) -> SimFeatures {
         SimFeatures {
+            code_coverage: true,
             coverage: true,
             waves: true,
             dpi: true,
@@ -254,11 +255,30 @@ impl simulator::Guest for Verilator {
             ],
         };
 
-        let mut inv = Invocation::new(opts.command())
-            .tool()
-            // A simulation binary with a generated main(), and the delays
-            // and event controls a testbench needs.
-            .args(["--binary", "--timing"])
+        let inv = Invocation::new(opts.command()).tool();
+        let inv = if let Some(root) = &req.cocotb_root {
+            // cocotb 1.9 provides its own main and VPI event loop.
+            let libs = join(root, "libs");
+            inv.args([
+                "--cc",
+                "--exe",
+                "--build",
+                "--vpi",
+                "--public-flat-rw",
+                "--prefix",
+                "Vtop",
+                "-DCOCOTB_SIM=1",
+                "--timescale",
+                "1ns/1ps",
+                "-LDFLAGS",
+            ])
+            .arg(format!("-Wl,-rpath,{libs} -L{libs} -lcocotbvpi_verilator"))
+            .arg(join(root, "share/lib/verilator/verilator.cpp"))
+        } else {
+            inv.arg("--binary")
+        };
+        let mut inv = inv
+            .arg("--timing")
             // Compile with every thread the step is given.
             .arg("-j")
             .arg(Arg::threads(""))
@@ -276,6 +296,14 @@ impl simulator::Guest for Verilator {
                 .arg("+define+UVM_NO_DPI")
                 .arg(format!("+incdir+${UVM_HOME}/src"))
                 .arg(format!("${UVM_HOME}/src/uvm_pkg.sv"));
+        }
+        if req.coverage.as_ref().is_some_and(|c| c.code) {
+            inv = inv.args([
+                "--coverage-line",
+                "--coverage-branch",
+                "--coverage-toggle",
+                "--coverage-fsm",
+            ]);
         }
         if functional {
             inv = inv

@@ -390,7 +390,14 @@ impl Plugin {
         plugin.licence_pools = info.licence_pools;
         plugin.licensing = info
             .licensing
-            .map(|l| crate::tools::Licensing::new(l.queue_args, &l.no_licence, l.logs))
+            .map(|l| {
+                crate::tools::Licensing::new(
+                    l.queue_args,
+                    &l.no_licence,
+                    &l.licence_resumed,
+                    l.logs,
+                )
+            })
             .transpose()
             .with_context(|| format!("plugin `{}`", plugin.name))?;
         if plugin.capabilities().is_empty() {

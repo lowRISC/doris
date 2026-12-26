@@ -2047,9 +2047,30 @@ fn warn_dropped_queue_args(ui: &Ui, jobs: &[JobSteps], wait: LicenceWait) {
     }
 }
 
-/// What says a tool of `step` got no licence, if anything does: the first
-/// line one of its patterns matches, in the output of the part of the step
-/// that ran it or a log the tool names, and the file.
+fn pending_denial<'a>(
+    text: &'a str,
+    denied: impl Fn(&str) -> bool,
+    resumed: impl Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let mut pending: Option<&'a str> = None;
+    for line in text.lines() {
+        if denied(line) {
+            if pending.is_none() {
+                pending = Some(line);
+            }
+        } else if resumed(line) {
+            pending = None;
+        }
+    }
+    pending
+}
+
+/// What says a tool of `step` got no licence, if anything does: in the output
+/// of the part of the step that ran it or a log the tool names, the first line
+/// of the outstanding denial sequence, and the file. A line one of its
+/// no-licence patterns matches is a denial, even if a resume pattern also
+/// matches it. Only standard error of the command can signal resumption.
+/// A subsequent denial starts a new sequence.
 fn no_licence(step: &Step, starts: &HashMap<Option<&str>, Instant>) -> Option<(String, Instant)> {
     for (svc, inv) in step.parts() {
         let Some(&started) = starts.get(&svc) else {
@@ -2070,13 +2091,19 @@ fn no_licence(step: &Step, starts: &HashMap<Option<&str>, Instant>) -> Option<(S
             for path in output.iter().cloned().chain(logs) {
                 let Ok(bytes) = fs::read(&path) else { continue };
                 let text = String::from_utf8_lossy(&bytes);
-                for line in text.lines() {
-                    if lic.no_licence.iter().any(|re| re.is_match(line)) {
-                        return Some((
-                            format!("no licence free: {}; see {}", line.trim(), path.display()),
-                            started,
-                        ));
-                    }
+                // Service logs merge streams. Only the command's own stderr
+                // can establish that the tool obtained a queued licence.
+                let can_resume = svc.is_none() && path == step.stderr();
+                let pending = pending_denial(
+                    &text,
+                    |line| lic.no_licence.iter().any(|re| re.is_match(line)),
+                    |line| can_resume && lic.licence_resumed.iter().any(|re| re.is_match(line)),
+                );
+                if let Some(line) = pending {
+                    return Some((
+                        format!("no licence free: {}; see {}", line.trim(), path.display()),
+                        started,
+                    ));
                 }
             }
         }
@@ -4935,6 +4962,7 @@ mod run_tests {
             crate::tools::Licensing::new(
                 vec!["--queue".into()],
                 &["Licensed number of users already reached".into()],
+                &["^granted$".into()],
                 vec!["tool.log".into()],
             )
             .unwrap(),
@@ -4988,10 +5016,85 @@ mod run_tests {
     }
 
     #[test]
+    fn outstanding_denials_follow_log_order() {
+        let detect = |text| pending_denial(text, |s| s.starts_with("busy"), |s| s.ends_with("ok"));
+        assert_eq!(detect("busy 1\nbusy 2"), Some("busy 1"));
+        assert_eq!(detect("busy ok"), Some("busy ok"));
+        assert_eq!(detect("busy\nok\nbusy 3"), Some("busy 3"));
+        assert_eq!(detect("ok\nbusy\nbusy 2\nok\nfailed"), None);
+        assert_eq!(
+            pending_denial("busy\nok", |s| s == "busy", |_| false),
+            Some("busy")
+        );
+    }
+
+    #[test]
+    fn only_a_later_grant_on_the_commands_stderr_clears_a_denial() {
+        let root = tmp("licence-resume");
+        let step = Step::exec("s", root.clone(), sh("true").tool(licensed_tool()));
+        let starts = HashMap::from([(None, Instant::now())]);
+        let denial = "Licensed number of users already reached";
+        fs::write(step.stdout(), denial).unwrap();
+        fs::write(step.stderr(), "granted").unwrap();
+        let (message, _) = no_licence(&step, &starts).unwrap();
+        assert_eq!(
+            message,
+            format!("no licence free: {denial}; see {}", step.stdout().display())
+        );
+        fs::write(step.stdout(), format!("{denial}\ngranted")).unwrap();
+        assert!(no_licence(&step, &starts).is_some());
+        fs::write(step.stdout(), "").unwrap();
+        fs::write(step.stderr(), format!("{denial}\ngranted")).unwrap();
+        assert!(no_licence(&step, &starts).is_none());
+        fs::write(root.join("tool.log"), format!("{denial}\ngranted")).unwrap();
+        assert!(no_licence(&step, &starts).is_some());
+        assert!(no_licence(&step, &HashMap::new()).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resumed_licence_preserves_the_simulation_failure() {
+        let root = tmp("licence-verdict");
+        let cache = Cache::at(root.join("cache"), &root, false);
+        let limits = licences(LicenceWait::Tool, None);
+        for (name, tail) in [
+            ("resumed", "echo granted >&2"),
+            ("denied", ":"),
+            (
+                "again",
+                "echo granted >&2; echo 'Licensed number of users already reached' >&2",
+            ),
+        ] {
+            let script = format!(
+                "echo 'Licensed number of users already reached' >&2; echo queueing >&2; {tail}; echo CHECK_FAILED"
+            );
+            let mut step = Step::exec(name, root.join(name), sh(&script).tool(licensed_tool()));
+            step.fail_patterns = vec![Pattern::text(STDOUT, "CHECK_FAILED")];
+            let reports = run_one(&root, &[step], &limits, &cache);
+            let report = &reports[0];
+            if name == "resumed" {
+                assert!(
+                    matches!(&report.outcome, Outcome::Failed(m) if m.contains("CHECK_FAILED")),
+                    "{:?}",
+                    report.outcome
+                );
+                assert_eq!(report.timing.as_ref().unwrap().licence_waits, 0);
+            } else {
+                assert!(
+                    matches!(&report.outcome, Outcome::SetupError(m) if m.contains("no licence free")),
+                    "{:?}",
+                    report.outcome
+                );
+            }
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn licence_patterns_match_one_line_of_the_reporting_service() {
         let root = tmp("licence-lines");
         let tool = Licensed(
-            crate::tools::Licensing::new(vec![], &[r"busy\s+server".into()], vec![]).unwrap(),
+            crate::tools::Licensing::new(vec![], &[r"busy\s+server".into()], &[], vec![]).unwrap(),
         );
         let svc = Service::new("server", "p", sh("true").tool(tool));
         let log = svc.log(&root);

@@ -30,6 +30,8 @@
 //! the `doris` coverage reporter plugin reads the counts. This crate is
 //! what they share: the names one writes are the names the other reads.
 
+pub mod database;
+
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};

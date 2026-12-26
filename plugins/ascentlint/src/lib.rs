@@ -67,6 +67,7 @@ impl tool::Guest for Ascentlint {
             licensing: Some(Licensing {
                 queue_args: vec!["-wait_license".into()],
                 no_licence: flexnet_no_licence(),
+                licence_resumed: vec![],
                 logs: vec![LOG.into()],
             }),
         }

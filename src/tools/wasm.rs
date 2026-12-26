@@ -353,6 +353,7 @@ impl Simulator for PluginTool {
         });
         features.map_or(SimFeatures::default(), |f| SimFeatures {
             coverage: f.coverage,
+            code_coverage: f.code_coverage,
             waves: f.waves,
             dpi: f.dpi,
             uvm: f.uvm,
@@ -370,6 +371,7 @@ impl Simulator for PluginTool {
 
     fn build(&self, req: &SimBuild) -> Result<SimBuildPlan> {
         let request = sim::BuildRequest {
+            cocotb_root: req.cocotb_root.as_deref().map(text),
             dir: text(&req.dir),
             prepare_dir: text(&req.prepare_dir),
             filelist: text(&req.filelist),
@@ -387,6 +389,7 @@ impl Simulator for PluginTool {
             uvm: req.uvm,
             coverage: req.coverage.as_ref().map(|c| sim::Coverage {
                 functional: c.functional,
+                code: c.code,
                 scopes: c.scopes.clone(),
             }),
             waves: req.waves,
@@ -457,6 +460,10 @@ impl CoverageReporter for PluginTool {
         let request = cov::ReportRequest {
             dir: text(&req.dir),
             database: text(&req.database),
+            merge: req
+                .merge
+                .as_ref()
+                .map(|paths| paths.iter().map(|p| text(p)).collect()),
         };
         let plan = self.planned(self.plugin.call(None, |c| {
             let (r, store) = c.coverage_reporter()?;
@@ -814,6 +821,7 @@ mod tests {
 
     fn build_request() -> SimBuild {
         SimBuild {
+            cocotb_root: None,
             dir: "/w/build".into(),
             prepare_dir: "/w/instrument".into(),
             filelist: "/w/flatten/filelist.f".into(),
@@ -876,7 +884,13 @@ mod tests {
     #[test]
     fn vcs_keeps_the_snapshot_and_its_companion_files_together() {
         let sim = simulator("vcs", &ToolOptions::default()).unwrap();
-        assert_eq!(sim.features(), SimFeatures::default());
+        assert_eq!(
+            sim.features(),
+            SimFeatures {
+                uvm: true,
+                ..Default::default()
+            }
+        );
         let mut cfg = build_request();
         cfg.defines.push("EXAMPLE".into());
         cfg.parameters.push(("WIDTH".into(), "8".into()));
@@ -895,8 +909,32 @@ mod tests {
                 .contains("/w/build/snapshot/simv")
         );
         assert_eq!(run.invocation.resources, build.invocation.resources);
-        cfg.uvm = true;
-        assert!(sim.build(&cfg).is_err());
+        assert!(!text.contains("-ntb_opts"));
+        assert!(!run.invocation.to_string().contains("+UVM_TESTNAME"));
+    }
+
+    #[test]
+    fn vcs_selects_the_uvm_case_and_keeps_the_native_seed() {
+        let sim = simulator("vcs", &ToolOptions::default()).unwrap();
+        let build = sim
+            .build(&SimBuild {
+                uvm: true,
+                ..build_request()
+            })
+            .unwrap();
+        assert!(build.invocation.to_string().contains("-ntb_opts uvm-1.2"));
+        let req = SimRun {
+            uvm_test: Some("timer".into()),
+            seed: Some(7),
+            ..run_request()
+        };
+        let text = sim.run(&req).unwrap().invocation.to_string();
+        assert_eq!(text.matches("+UVM_TESTNAME=timer").count(), 1);
+        assert_eq!(text.matches("+ntb_random_seed=7").count(), 1);
+        for arg in ["+UVM_TESTNAME=other", "+ntb_random_seed=19"] {
+            let options = opts(&format!(r#"{{"vcs":{{"run":{{"args":["{arg}"]}}}}}}"#));
+            assert!(simulator("vcs", &options).unwrap().run(&req).is_err());
+        }
     }
 
     #[test]
@@ -914,8 +952,15 @@ mod tests {
             assert_eq!(queue, ["+vcs+lic+wait"]);
             let text = inv.to_string();
             assert!(!text.contains("+vcs+lic+wait"), "{text}");
-            let licensing = inv.tools.iter().find_map(|t| t.0.licensing()).unwrap();
+            let mut licences = inv.tools.iter().filter_map(|t| t.0.licensing());
+            let licensing = licences.next().unwrap();
+            assert!(licences.next().is_none());
             assert!(!licensing.no_licence.is_empty());
+            let resumed = |line| licensing.licence_resumed.iter().any(|re| re.is_match(line));
+            assert!(resumed(" Resuming simulation "));
+            assert!(!resumed("not Resuming simulation"));
+            assert!(!resumed("Resuming simulation failed"));
+            assert!(!resumed(human));
             assert!(
                 licensing
                     .no_licence
@@ -950,6 +995,7 @@ mod tests {
                 defines: vec!["XSIM".into()],
                 uvm: true,
                 coverage: Some(Coverage {
+                    code: false,
                     functional: true,
                     scopes: vec![],
                 }),
@@ -1049,6 +1095,7 @@ mod tests {
                 prepare_dir: job.join("instrument"),
                 filelist: job.join("flatten/filelist.f"),
                 coverage: Some(Coverage {
+                    code: false,
                     functional: true,
                     scopes: vec![],
                 }),
@@ -1268,6 +1315,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let plan = imc
             .report(&CoverageReport {
+                merge: None,
                 dir: dir.clone(),
                 database: "/w/run/dut/cov_work/scope/test".into(),
             })
@@ -1334,6 +1382,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let plan = doris
             .report(&CoverageReport {
+                merge: None,
                 dir: dir.clone(),
                 database: dat,
             })

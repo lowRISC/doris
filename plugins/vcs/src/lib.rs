@@ -43,6 +43,7 @@ impl tool::Guest for Vcs {
             licensing: Some(Licensing {
                 queue_args: vec!["+vcs+lic+wait".into()],
                 no_licence: flexnet_no_licence(),
+                licence_resumed: vec![r"^[ \t]*Resuming simulation[ \t]*$".into()],
                 logs: vec![],
             }),
         }
@@ -80,10 +81,11 @@ printf '%s\n' "$info" | grep '^Compiler version = VCS '"#
 impl simulator::Guest for Vcs {
     fn features(_opts: String) -> SimFeatures {
         SimFeatures {
+            code_coverage: false,
             coverage: false,
             waves: false,
             dpi: false,
-            uvm: false,
+            uvm: true,
         }
     }
 
@@ -93,9 +95,9 @@ impl simulator::Guest for Vcs {
 
     fn build(opts: String, req: BuildRequest) -> Result<BuildPlan, String> {
         let opts: Options = options(&opts)?;
-        if req.uvm || req.coverage.is_some() || req.waves || !req.dpi.is_empty() {
+        if req.coverage.is_some() || req.waves || !req.dpi.is_empty() {
             return Err(
-                "vcs supports standalone SystemVerilog without UVM, coverage, waves or DPI".into(),
+                "vcs supports SystemVerilog and UVM 1.2 without coverage, waves or DPI".into(),
             );
         }
         // simv loads files beside the executable. Cache the whole directory.
@@ -106,6 +108,9 @@ impl simulator::Guest for Vcs {
             .stage(Stage::Mkdir(snapshot.clone()))
             .args(["-full64", "-sverilog"])
             .needs(["make", "gcc", "g++"]);
+        if req.uvm {
+            inv = inv.args(["-ntb_opts", "uvm-1.2"]);
+        }
         for define in &req.defines {
             inv = inv.arg(format!("+define+{define}"));
         }
@@ -133,7 +138,7 @@ impl simulator::Guest for Vcs {
 
     fn run(opts: String, req: RunRequest) -> Result<RunPlan, String> {
         let opts: Options = options(&opts)?;
-        if req.uvm_test.is_some() || req.coverage || req.waves {
+        if req.coverage || req.waves {
             return Err("unsupported vcs run feature".into());
         }
         let binary = join(&join(&req.build_dir, SNAPSHOT), "simv");
@@ -142,6 +147,12 @@ impl simulator::Guest for Vcs {
             .resource(POOL, 1)
             .stage(Stage::Mkdir(req.dir.clone()))
             .arg("-no_save");
+        if let Some(test) = req.uvm_test {
+            if opts.run.args.iter().any(|a| a.starts_with("+UVM_TESTNAME")) {
+                return Err("uvm test conflicts with +UVM_TESTNAME".into());
+            }
+            inv = inv.arg(format!("+UVM_TESTNAME={test}"));
+        }
         if let Some(seed) = req.seed {
             if opts
                 .run

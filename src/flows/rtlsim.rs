@@ -7,7 +7,7 @@ use crate::config::{RoleTools, ToolOptions, de_duration};
 use crate::exec::StepReport;
 use crate::flows::{
     self, Bindings, Role, StepResult,
-    testrig::{Dut, compile},
+    testrig::{Dut, compile, coverage_step},
 };
 use crate::repo::{Design, Repo};
 use crate::step::{Arg, ExitCodes, Outcome, Step};
@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+mod cocotb;
+mod coverage;
 pub mod report;
 
 pub const SCHEMA: &str = "dv/rtlsim/0";
@@ -45,6 +47,7 @@ pub struct RtlSimConfig {
     #[serde(default)]
     tools: ToolOptions,
     dut: Dut,
+    cocotb: Option<PathBuf>,
     #[serde(deserialize_with = "de_objects")]
     tests: Vec<Test>,
     #[serde(default, deserialize_with = "de_duration")]
@@ -213,12 +216,33 @@ impl RtlSimConfig {
             "rtlsim needs both a core and a top"
         );
         ensure!(
-            !self.dut.uvm
-                && self.dut.test.is_none()
-                && self.dut.coverage.is_none()
-                && self.dut.dpi.is_empty(),
-            "{SCHEMA} does not support UVM, external DPI, dut.test or coverage"
+            self.dut.test.is_none() && self.dut.dpi.is_empty(),
+            "{SCHEMA} does not support external DPI or dut.test"
         );
+        if self.cocotb.is_some() {
+            ensure!(
+                !self.dut.uvm && !self.dut.waves,
+                "cocotb does not support UVM or waves"
+            );
+            ensure!(
+                self.tests.iter().all(|t| matches!(t.seeds, Seeds::List(_))),
+                "cocotb requires explicit seeds"
+            );
+        }
+        if let Some(c) = &self.dut.coverage {
+            ensure!(c.functional || c.code, "coverage needs functional or code");
+            ensure!(
+                c.functional || c.scopes.is_empty(),
+                "scopes require functional coverage"
+            );
+            let mut scopes = BTreeSet::new();
+            for name in &c.scopes {
+                ensure!(
+                    !name.trim().is_empty() && scopes.insert(name),
+                    "invalid or duplicate coverage scope"
+                );
+            }
+        }
         ensure!(!self.tests.is_empty(), "rtlsim needs at least one test");
         let mut names = BTreeSet::new();
         for test in &self.tests {
@@ -337,6 +361,39 @@ pub fn check_override(seed: u32, jobs: &[Job]) -> Result<()> {
     Ok(())
 }
 
+fn zero_severity(line: &str) -> Option<&str> {
+    let (name, count) = line.split_once(':')?;
+    (matches!(name.trim(), "UVM_ERROR" | "UVM_FATAL") && count.trim() == "0").then(|| name.trim())
+}
+
+// The UVM catcher reports these separately from the required severity totals.
+fn zero_catcher(line: &str) -> bool {
+    let Some((label, count)) = line.split_once(':') else {
+        return false;
+    };
+    let words: Vec<&str> = label.split_whitespace().collect();
+    matches!(
+        words.as_slice(),
+        [
+            "Number",
+            "of",
+            "caught" | "demoted",
+            "UVM_ERROR" | "UVM_FATAL",
+            "reports"
+        ]
+    ) && count.trim() == "0"
+}
+
+fn uvm_clean(stdout: &str) -> bool {
+    ["UVM_ERROR", "UVM_FATAL"].into_iter().all(|name| {
+        stdout
+            .lines()
+            .filter(|line| zero_severity(line) == Some(name))
+            .count()
+            == 1
+    })
+}
+
 /// One exact completion record is required even if the simulator exits zero.
 /// Scan both streams to the end so a later failure cannot be masked.
 fn verdict(stdout: &str, stderr: &str, expected: &str) -> Outcome {
@@ -354,8 +411,9 @@ fn verdict(stdout: &str, stderr: &str, expected: &str) -> Outcome {
                 || line.trim_start().starts_with("Fatal:")
                 || line.contains("*E,")
                 || line.contains("*F,")
-                || line.contains("UVM_ERROR")
-                || line.contains("UVM_FATAL")
+                || ((line.contains("UVM_ERROR") || line.contains("UVM_FATAL"))
+                    && zero_severity(line).is_none()
+                    && !zero_catcher(line))
             {
                 return Outcome::Failed(format!("DORIS simulation diagnostic: {line}"));
             }
@@ -409,12 +467,47 @@ impl flows::Flow for RtlSim {
             crate::tops::dir_name(&dut),
             bindings.label()
         ));
-        let (mut steps, snapshot) = compile(repo, &id, &work, &cfg.dut, &cfg.tools, tool.as_ref())?;
+        let config = design
+            .rtlsim
+            .as_ref()
+            .context("missing simulation config")?
+            .file
+            .clone();
+        let bench = cfg
+            .cocotb
+            .as_deref()
+            .map(|source| cocotb::Bench::new(source, &config, simulator))
+            .transpose()?;
+        let (mut steps, snapshot) = compile(
+            repo,
+            &id,
+            &work,
+            &cfg.dut,
+            &cfg.tools,
+            tool.as_ref(),
+            bench.as_ref().map(|b| b.root.as_path()),
+        )?;
+        let request = cfg.dut.coverage.as_ref();
+        let native = tool.coverage_format() == "Verilator";
+        let reporter = if request.is_some() {
+            let name = tools::default_reporter(&tool.coverage_format())?;
+            let r = tools::coverage_reporter(&name, &cfg.tools)?;
+            tools::check_pairing(&id, tool.as_ref(), r.as_ref())?;
+            Some(r)
+        } else {
+            None
+        };
+        let mut inputs = Vec::new();
         let mut tests = Vec::new();
         // Every configured case: resources may name one the pick leaves out.
         let mut configured = vec!["instrument".to_owned()];
         for test in &cfg.tests {
-            configured.extend(test.cases(None).iter().map(Case::step));
+            for case in test.cases(None) {
+                configured.push(case.step());
+                if request.is_some_and(|c| c.functional) {
+                    configured.push(format!("report-{}", case.step()));
+                }
+            }
             if self.pick.test.as_ref().is_some_and(|t| *t != test.name) {
                 continue;
             }
@@ -424,9 +517,9 @@ impl flows::Flow for RtlSim {
                 let run = tool.run(&SimRun {
                     dir: dir.clone(),
                     build_dir: work.join("build"),
-                    uvm_test: None,
+                    uvm_test: cfg.dut.uvm.then(|| case.name.clone()),
                     seed: case.requested(),
-                    coverage: false,
+                    coverage: request.is_some(),
                     waves: cfg.dut.waves,
                     env: vec![],
                 })?;
@@ -437,14 +530,44 @@ impl flows::Flow for RtlSim {
                     Arg::Lit(v) if v.to_string_lossy().starts_with("+doris_"))),
                     "run arguments beginning with +doris_ are reserved"
                 );
+                let uvm = cfg.dut.uvm;
+                let selectors: Vec<_> = run
+                    .invocation
+                    .args
+                    .iter()
+                    .filter_map(|a| match a {
+                        Arg::Lit(v) => v.to_str()?.strip_prefix("+UVM_TESTNAME="),
+                        _ => None,
+                    })
+                    .collect();
+                ensure!(
+                    if uvm {
+                        selectors == [case.name.as_str()]
+                    } else {
+                        selectors.is_empty()
+                    },
+                    "UVM test selection belongs to the case"
+                );
                 let mut invocation = run.invocation.arg(format!("+doris_test={}", case.name));
                 if let Some(seed) = case.requested() {
                     invocation = invocation.arg(format!("+doris_seed={seed}"));
+                }
+                if let Some(b) = &bench {
+                    invocation = b.wrap(invocation, &case, &cfg.dut.top)?;
                 }
                 let expected = case.marker();
                 let mut step = Step::exec(&name, dir.clone(), invocation)
                     .reads(&snapshot)
                     .param("completion", &expected)
+                    // Cached steps include the verdict. Separate UVM checks and their diagnostic rules.
+                    .param(
+                        "verdict",
+                        if uvm {
+                            "uvm-catcher-v1"
+                        } else {
+                            "plain-catcher-v1"
+                        },
+                    )
                     .output("console", dir.join("stdout.log"))
                     .output("diagnostics", dir.join("stderr.log"));
                 if let Some(path) = run.log {
@@ -453,18 +576,91 @@ impl flows::Flow for RtlSim {
                 if let Some(path) = run.waves {
                     step = step.output("waves", path);
                 }
+                if let Some(b) = &bench {
+                    step = b.outputs(step);
+                }
                 step.timeout = cfg.timeout;
                 step.complete_on = ExitCodes::Any;
                 step.judge = Some(Arc::new(move |j| {
                     let read = |file: &str| fs::read_to_string(j.dir.join(file));
                     match (read("stdout.log"), read("stderr.log")) {
-                        (Ok(out), Ok(err)) => judge(j.code, &out, &err, &expected),
+                        (Ok(out), Ok(err)) => {
+                            let outcome = judge(j.code, &out, &err, &expected);
+                            if uvm && matches!(outcome, Outcome::Passed) && !uvm_clean(&out) {
+                                Outcome::Failed("missing or ambiguous UVM severity summary".into())
+                            } else {
+                                outcome
+                            }
+                        }
                         _ => Outcome::StepError("simulation logs unavailable".into()),
                     }
                 }));
-                steps.push(step);
+                if request.is_some() {
+                    let db = run
+                        .coverage
+                        .context("simulator did not declare coverage output")?;
+                    step = step.output("coverage", db.dir);
+                    let database = step.artefact("coverage");
+                    let report = if let Some(r) = reporter
+                        .as_ref()
+                        .filter(|_| cfg.dut.coverage.as_ref().is_some_and(|c| c.functional))
+                    {
+                        let label = format!("report-{name}");
+                        Some(coverage_step(
+                            &label,
+                            work.join(&label),
+                            db.run,
+                            &database,
+                            r.as_ref(),
+                            None,
+                        )?)
+                    } else {
+                        None
+                    };
+                    inputs.push(coverage::Input {
+                        case: case.clone(),
+                        database,
+                        summary: report.as_ref().map(|r| r.artefact("summary")),
+                    });
+                    steps.push(step);
+                    steps.extend(report);
+                } else {
+                    steps.push(step);
+                }
                 tests.push(case);
             }
+        }
+        if let Some(c) = request {
+            let unsupported = if native && c.functional {
+                Some(
+                    steps
+                        .iter()
+                        .find(|s| s.name == "instrument")
+                        .context("missing coverage instrumentation")?
+                        .artefact("unsupported"),
+                )
+            } else {
+                None
+            };
+            let reporter = reporter.context("missing coverage reporter")?;
+            let merge = if native {
+                let dbs: Vec<_> = inputs.iter().map(|i| i.database.clone()).collect();
+                let (first, rest) = dbs.split_first().context("no databases selected")?;
+                Some(coverage_step(
+                    "merge",
+                    work.join("merge"),
+                    first.path.clone(),
+                    first,
+                    reporter.as_ref(),
+                    Some(rest),
+                )?)
+            } else {
+                None
+            };
+            let collect =
+                coverage::collect(&work, inputs, c, reporter, merge.as_ref(), unsupported);
+            steps.extend(merge);
+            steps.push(collect);
         }
         let known: Vec<&str> = configured.iter().map(String::as_str).collect();
         let mut steps = crate::group::flatten(steps)?;
@@ -477,12 +673,7 @@ impl flows::Flow for RtlSim {
             tests,
             steps,
             until: None,
-            config: design
-                .rtlsim
-                .as_ref()
-                .context("missing simulation config")?
-                .file
-                .clone(),
+            config,
             attrs: flows::attrs(NAME, design, None, bindings.roles(), &cfg.tags),
         })
     }
@@ -524,6 +715,8 @@ pub struct RtlSimResult {
     message: Option<String>,
     #[serde(deserialize_with = "de_objects")]
     tests: Vec<Case>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    coverage: Option<coverage::Summary>,
     pub steps: Vec<StepResult>,
 }
 
@@ -557,6 +750,7 @@ pub(super) fn parse_result(json: &[u8]) -> Result<RtlSimResult> {
     );
     let Object(result): Object<RtlSimResult> = serde_json::from_slice(json)?;
     check_cases(&result.tests)?;
+    coverage::check_result(&result)?;
     Ok(result)
 }
 
@@ -654,8 +848,10 @@ impl flows::Job for Job {
             outcome: worst.label().into(),
             message: worst.message().map(str::to_owned),
             tests: self.tests.clone(),
+            coverage: coverage::read(&self.work, reports)?,
             steps: flows::step_results(reports),
         };
+        coverage::check_result(&result)?;
         fs::create_dir_all(&self.work)?;
         let path = self.work.join("result.json");
         crate::tree::write_atomic(&path, serde_json::to_string_pretty(&result)? + "\n")?;
@@ -678,6 +874,46 @@ mod tests {
                 matches!(verdict(pass, msg, pass), Outcome::Failed(_)),
                 "{msg}"
             );
+        }
+    }
+
+    #[test]
+    fn catcher_statistics_cannot_replace_summaries_or_hide_errors() {
+        let marker = "DORIS PASS probe 7 1";
+        let good = format!("{marker}\nUVM_ERROR : 0\nUVM_FATAL : 0");
+        for action in ["caught", "demoted"] {
+            for severity in ["UVM_ERROR", "UVM_FATAL"] {
+                let prefix = format!("Number of {action} {severity} reports");
+                let stat = format!("{prefix}  :    0");
+                let text = format!("{good}\n{stat}");
+                assert!(uvm_clean(&text));
+                assert!(matches!(verdict(&text, "", marker), Outcome::Passed));
+                assert!(!uvm_clean(&good.replace(&format!("{severity} : 0"), &stat)));
+                for bad in [
+                    format!("{prefix}: 1"),
+                    format!("{prefix}: 00"),
+                    format!("{stat} bad"),
+                    format!("prefix {stat}"),
+                    format!("{stat}\n{severity} @ 1: 0"),
+                ] {
+                    assert!(
+                        matches!(verdict(&text, &bad, marker), Outcome::Failed(_)),
+                        "{bad}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uvm_requires_both_zero_counts_and_no_diagnostics() {
+        let pass = "DORIS PASS test 7 11";
+        let text = format!("{pass}\nUVM_ERROR : 0\nUVM_FATAL : 0");
+        assert!(uvm_clean(&text));
+        assert!(!uvm_clean("UVM_ERROR : 0"));
+        assert!(matches!(verdict(&text, "", pass), Outcome::Passed));
+        for bad in ["UVM_ERROR : 1", "UVM_FATAL : 0 bad", "UVM_ERROR @ 1: 0"] {
+            assert!(matches!(verdict(&text, bad, pass), Outcome::Failed(_)));
         }
     }
 

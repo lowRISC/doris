@@ -30,6 +30,37 @@ use crate::tree;
 
 pub mod report;
 
+/// Run the selected functional reporter on one simulator database.
+pub(super) fn coverage_step(
+    name: &str,
+    dir: PathBuf,
+    run: PathBuf,
+    database: &Artefact,
+    reporter: &dyn CoverageReporter,
+    merge: Option<&[Artefact]>,
+) -> Result<Step> {
+    let report = reporter.report(&CoverageReport {
+        dir: dir.clone(),
+        database: run,
+        merge: merge.map(|others| others.iter().map(|a| a.path.clone()).collect()),
+    })?;
+    let mut step = Step::with_action(name, dir, report.action).reads(database);
+    // A run with a failing test still collected coverage, and the
+    // report of it is what shows which tests are missing.
+    step.run_after_fail = merge.is_none();
+    for file in merge.unwrap_or_default() {
+        step = step.reads(file);
+    }
+    for (name, path) in report.outputs {
+        step = step.output(&name, path);
+    }
+    for (what, value) in &report.params {
+        step = step.param(what, value);
+    }
+    step.judge = report.judge;
+    Ok(step)
+}
+
 pub const RESULT_SCHEMA: &str = "dv/testrig-result/1";
 
 pub const SCHEMA: &str = "dv/testrig/1";
@@ -155,6 +186,7 @@ pub(super) fn compile(
     dut: &Dut,
     options: &ToolOptions,
     sim: &dyn Simulator,
+    cocotb_root: Option<&Path>,
 ) -> Result<(Vec<Step>, Artefact)> {
     let dir = |step: &str| work.join(step);
     // filelist: the source manager's flat filelist for the core's target,
@@ -180,6 +212,7 @@ pub(super) fn compile(
     // build: compile and elaborate the testbench, after the step the
     // simulator has to prepare its sources, if it has one.
     let build_request = SimBuild {
+        cocotb_root: cocotb_root.map(Path::to_owned),
         dir: dir("build"),
         prepare_dir: dir("instrument"),
         filelist: filelist.path.clone(),
@@ -198,6 +231,11 @@ pub(super) fn compile(
         .reads(&sources)
         .reads(&filelist)
         .output("snapshot", &build.snapshot);
+    if let Some(root) = cocotb_root {
+        build_step = build_step
+            .input("harness", root.join("share/lib/verilator/verilator.cpp"))
+            .input("vpi", root.join("libs/libcocotbvpi_verilator.so"));
+    }
     // The simulator's build log is only of use for looking into the build.
     if let Some(log) = &build.log {
         build_step = build_step.debug_output("log", log);
@@ -266,6 +304,9 @@ impl TestrigConfig {
         let capabilities: Vec<Capability> = ROLES.iter().map(|r| r.capability).collect();
         self.tools.check(NAME, &capabilities)?;
         crate::config::check_tags(&self.tags)?;
+        if self.dut.coverage.as_ref().is_some_and(|c| c.code) {
+            bail!("code coverage is only available in rtlsim");
+        }
         Isa::parse(&self.arch)?;
         Ok(())
     }
@@ -536,7 +577,8 @@ fn plan_job(
     .input("source", &cfg.engine.source)
     .output("binary", &engine_bin);
 
-    let (simulation, snapshot) = compile(repo, &id, &work, &cfg.dut, &cfg.tools, sim.as_ref())?;
+    let (simulation, snapshot) =
+        compile(repo, &id, &work, &cfg.dut, &cfg.tools, sim.as_ref(), None)?;
     let emulator = model_step.artefact("emulator");
     let engine = engine_step.artefact("binary");
 
@@ -663,23 +705,14 @@ fn plan_job(
     // coverage: reports on what the run collected, with the reporter that
     // reads the simulator's database.
     if let (Some(db), Some(reporter), Some(database)) = (&sim_run.coverage, &reporter, &database) {
-        let report = reporter.report(&CoverageReport {
-            dir: dir(COVERAGE_STEP),
-            database: db.run.clone(),
-        })?;
-        let mut step =
-            Step::with_action(COVERAGE_STEP, dir(COVERAGE_STEP), report.action).reads(database);
-        // A run with a failing test still collected coverage, and the
-        // report of it is what shows which tests are missing.
-        step.run_after_fail = true;
-        for (name, path) in report.outputs {
-            step = step.output(&name, path);
-        }
-        for (what, value) in &report.params {
-            step = step.param(what, value);
-        }
-        step.judge = report.judge;
-        steps.push(step);
+        steps.push(coverage_step(
+            COVERAGE_STEP,
+            dir(COVERAGE_STEP),
+            db.run.clone(),
+            database,
+            reporter.as_ref(),
+            None,
+        )?);
     }
 
     // Composite steps become their children before anything names a step.

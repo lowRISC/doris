@@ -128,33 +128,11 @@ fn invalid_configs_fail_validate() {
         assert!(log.contains(needle), "{label}: wrong error:\n{log}");
         write(&cfg, &current);
     }
-    // dv/rtlsim/0 rejects UVM; the diagnostic must name the accepted schema version.
-    assert!(
-        !current.contains("uvm:"),
-        "baseline unexpectedly configures dut.uvm"
-    );
-    assert_eq!(
-        current.matches("dut: {").count(),
-        1,
-        "expected exactly one dut block"
-    );
-    let uvm = current.replacen("dut: {", "dut: { uvm: true,", 1);
-    assert_eq!(
-        uvm.matches("uvm: true").count(),
-        1,
-        "uvm mutation not applied"
-    );
+    let uvm = mutated(&current, "dut: {", "dut: { uvm: true,");
     write(&cfg, &uvm);
-    let log = p.call("uvm-unsupported", &["validate"], 1);
+    p.call("uvm-validate", &["validate"], 0);
+    p.call("uvm-plan", &["plan", "rtlsim", "fifo"], 0);
     write(&cfg, &current);
-    assert!(
-        log.contains("dv/rtlsim/0 does not support UVM"),
-        "wrong uvm restriction error:\n{log}"
-    );
-    assert!(
-        !log.contains("rtlsim/1"),
-        "stale rtlsim/1 schema in diagnostic:\n{log}"
-    );
 }
 
 #[test]
@@ -307,6 +285,14 @@ fn verilator_fifo_lifecycle() {
         rows("capacity", &["7", "19"], "12", "passed")
     );
 
+    let covered = read(p.cfg());
+    write(
+        p.cfg(),
+        &mutated(&covered, r#"name: "capacity""#, r#"name: "error""#),
+    );
+    p.call("failed-case", &["run", "rtlsim", "fifo"], 1);
+    assert!(result(&p, "failed-case").get("coverage").is_none());
+    write(p.cfg(), &covered);
     p.call("partial", &["run", "rtlsim", "fifo", "--until", "build"], 0);
     assert_eq!(
         result(&p, "partial")["until"],
@@ -431,4 +417,208 @@ fn verilator_fifo_lifecycle() {
         assert!(has_reason(message, cause), "{step}");
     }
     write(&cfg, &original);
+}
+
+#[test]
+fn coverage_plans_require_capabilities() {
+    let p = Project::new();
+    let config = read(p.cfg());
+    for (key, field) in [
+        ("empty", "{}"),
+        ("scope", "{ code: true, scopes: [\"capacity\"] }"),
+    ] {
+        write(
+            p.cfg(),
+            &mutated(&config, "dut: {", &format!("dut: {{ coverage: {field},")),
+        );
+        assert!(p.call(key, &["validate"], 1).contains("coverage"));
+    }
+    let code = mutated(&config, "dut: {", "dut: { coverage: { code: true },");
+    write(p.cfg(), &code);
+    let plan = p.call("code", &["plan", "-v", "rtlsim", "fifo"], 0);
+    for flag in [
+        "--coverage-line",
+        "--coverage-branch",
+        "--coverage-fsm",
+        "--coverage-toggle",
+    ] {
+        assert!(plan.contains(flag), "{plan}");
+    }
+    for sim in ["vcs", "xcelium"] {
+        write(p.cfg(), &mutated(&code, "verilator", sim));
+        let log = p.call(sim, &["plan", "rtlsim", "fifo"], 2);
+        assert!(log.contains("code coverage"), "{log}");
+    }
+}
+
+#[test]
+#[ignore = "requires Verilator with branch and FSM coverage"]
+fn coverage_per_seed_and_merged() {
+    let p = Project::new();
+    let config = read(p.cfg());
+    let source = p.dir.join("hw/capacity.sv");
+    let bins = r#"
+    covergroup cg @(posedge clk iff (!reset));
+        occupancy: coverpoint count {
+            bins full_bin = {8};
+            bins never_bin = {9};
+        }
+    endgroup
+    cg inst = new();
+endmodule"#;
+    write(&source, &mutated(&read(&source), "endmodule", bins));
+    write(
+        p.cfg(),
+        &mutated(
+            &config,
+            "dut: {",
+            r#"dut: { coverage: { functional: true, code: true, scopes: ["capacity"] },"#,
+        ),
+    );
+    let job = p.job("verilator");
+    for (label, extra, n) in [
+        ("both", &[][..], 2),
+        ("cached", &[][..], 2),
+        ("one", &["--seed", "19"][..], 1),
+    ] {
+        let args: Vec<_> = ["run", "rtlsim", "fifo"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect();
+        p.call(label, &args, 0);
+        let row = result(&p, label);
+        let observations = &row["coverage"];
+        let cases = observations["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), n);
+        for (i, case) in cases.iter().enumerate() {
+            assert_eq!(case["case"], row["tests"][i]);
+            let seed = case["case"]["seed"].as_u64().unwrap();
+            assert!(
+                job.join(format!("run-capacity-{seed}/coverage.dat"))
+                    .is_file()
+            );
+            assert_eq!(case["metrics"]["functional"][0]["covered"], 1);
+            assert_eq!(case["metrics"]["functional"][0]["total"], 2);
+            for metric in ["line", "branch", "toggle"] {
+                let c = &case["metrics"]["code"][metric];
+                assert!(c["covered"].as_u64().unwrap() > 0);
+                assert_eq!(c["total"], observations["merged"]["code"][metric]["total"]);
+            }
+        }
+        assert_eq!(observations["merged"]["functional"][0]["covered"], 1);
+        assert_eq!(observations["merged"]["functional"][0]["total"], 2);
+        assert!(job.join("merge/merged.dat").is_file());
+    }
+    let covered = read(p.cfg());
+    write(
+        p.cfg(),
+        &mutated(&covered, r#"name: "capacity""#, r#"name: "error""#),
+    );
+    p.call("failed-case", &["run", "rtlsim", "fifo"], 1);
+    assert!(result(&p, "failed-case").get("coverage").is_none());
+    write(p.cfg(), &covered);
+    p.call("partial", &["run", "rtlsim", "fifo", "--until", "build"], 0);
+    assert!(result(&p, "partial").get("coverage").is_none());
+    write(&source, &mutated(&read(&source), bins, "endmodule"));
+    p.call("no-bins", &["run", "rtlsim", "fifo"], 3);
+    let row = result(&p, "no-bins");
+    assert!(row.get("coverage").is_none());
+    assert!(
+        steps(&row)
+            .iter()
+            .any(|s| s["name"] == "coverage" && s["outcome"] != "passed"),
+        "{row}"
+    );
+}
+
+#[test]
+#[ignore = "requires cocotb 1.9 and Verilator"]
+fn cocotb_verdict_requires_passing_xunit_and_completion() {
+    let p = Project::new();
+    let cfg = read(p.cfg())
+        .replace("top: \"tb\"", "top: \"capacity\"")
+        .replace("  timeout:", "  cocotb: \"bench.py\"\n  timeout:")
+        .replace("[7, 19]", "[7]")
+        .replace("checks: 11", "checks: 2");
+    write(p.cfg(), &cfg);
+    let source = p.dir.join("hw/bench.py");
+    let script = r#"import cocotb
+from cocotb.triggers import Timer
+
+@cocotb.test()
+async def capacity(dut):
+    dut.add.value = 0
+    dut.remove.value = 0
+    dut.inject.value = 0
+    dut.clk.value = 0
+    dut.reset.value = 1
+    for count in (0, 1):
+        await Timer(1,units="ns")
+        dut.clk.value = 1
+        await Timer(1,units="ns")
+        assert int(dut.count.value) == count
+        dut.clk.value = 0
+        dut.reset.value = 0
+        dut.add.value = 1
+    print("DORIS PASS capacity 7 2",flush=True)
+"#;
+    write(&source, script);
+    p.call("pass", &["run", "rtlsim", "fifo"], 0);
+    let xml = p.job("verilator").join("run-capacity-7/results.xml");
+    assert!(read(&xml).contains("name=\"capacity\""));
+    write(
+        &source,
+        &format!("{script}    assert False, 'late failure'\n"),
+    );
+    let log = p.call("late", &["run", "rtlsim", "fifo"], 1);
+    assert!(read(xml).contains("<failure"));
+    assert!(log.contains("DORIS FAIL unexpected cocotb"), "{log}");
+}
+
+#[test]
+#[ignore = "requires Verilator with FSM coverage"]
+fn code_only_counts_fsm_states_and_arcs() {
+    let p = Project::new();
+    let cfg = read(p.cfg())
+        .replace("dut: {", "dut: { coverage: { code: true },")
+        .replace("[7, 19]", "[7]")
+        .replace("checks: 11", "checks: 3");
+    write(p.cfg(), &cfg);
+    write(
+        p.dir.join("hw/tb.sv"),
+        r#"module tb;
+    typedef enum logic [1:0] {Idle, Busy, Done} state_t;
+    state_t state,next;
+    bit clk,reset;
+    always #1 clk=~clk;
+    always_ff @(posedge clk) begin
+        if (reset) state<=Idle;
+        else state<=next;
+    end
+    always_comb begin
+        next=state;
+        case (state)
+            Idle: next=Busy;
+            Busy: next=Done;
+            Done: next=Idle;
+            default: next=Idle;
+        endcase
+    end
+    initial begin
+        reset=1;
+        #2 reset=0;
+        #2 if (state !== Busy) $fatal(1, "DORIS FAIL Busy");
+        #2 if (state !== Done) $fatal(1, "DORIS FAIL Done");
+        #2 if (state !== Idle) $fatal(1, "DORIS FAIL Idle");
+        $display("DORIS PASS capacity 7 3");
+        $finish;
+    end
+endmodule"#,
+    );
+    p.call("fsm", &["run", "rtlsim", "fifo"], 0);
+    let row = result(&p, "fsm");
+    let merged = &row["coverage"]["merged"];
+    assert_eq!(merged["functional"], json!([]));
+    assert_eq!(merged["code"]["fsm_state"], json!({"covered":3,"total":3}));
+    assert_eq!(merged["code"]["fsm_arc"]["covered"], 3);
 }

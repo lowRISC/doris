@@ -45,6 +45,38 @@ pub fn job_page(r: &RtlSimResult, links: &Links) -> String {
         );
     }
     body.push_str("</table>");
+    if let Some(summary) = &r.coverage {
+        body.push_str("<h2>Coverage</h2><table><tr><th>Case</th><th>Metric</th><th>Hit</th><th>Total</th></tr>");
+        let mut rows = |label: &str, metrics: &super::coverage::Metrics| {
+            for scope in &metrics.functional {
+                let _ = write!(
+                    body,
+                    "<tr><td>{}</td><td>Functional · {}</td><td>{}</td><td>{}</td></tr>",
+                    escape(label),
+                    escape(&scope.name),
+                    scope.covered,
+                    scope.total
+                );
+            }
+            for (metric, counts) in &metrics.code {
+                let _ = write!(
+                    body,
+                    "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                    escape(label),
+                    escape(metric),
+                    counts.covered,
+                    counts.total
+                );
+            }
+        };
+        for case in &summary.cases {
+            rows(&case.case.step(), &case.metrics);
+        }
+        if let Some(merged) = &summary.merged {
+            rows("Merged", merged);
+        }
+        body.push_str("</table>");
+    }
     body.push_str(&report::steps_section(&r.steps, links));
     report::page(&r.job, &body, &report::footer(&r.produced_by, &r.schema))
 }
