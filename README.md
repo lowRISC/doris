@@ -26,16 +26,35 @@ doris is for hardware verification and design engineers who run checks such as l
 - **Tool knowledge lives in doris.** How to invoke a simulator or linter and read its output is defined once, in a tool plugin. A project's config describes only its designs and their options, with no command lines.
 - **Config is data, not a program.** Loading config never runs a command or reads the environment, so a config means the same thing on every machine.
 
-doris is not a UVM simulation regression runner: it drives simulators for TestRIG only.
+The [RTL simulation flow](docs/src/flows/rtlsim.md) runs self-checking testbenches with explicit seeds. UVM regressions remain outside its scope.
 
 ## Supported flows
 
-| Flow    | What it checks                                                      | Tools                                                                       |
-| ------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| TestRIG | A RISC-V core against a reference model, instruction by instruction | Xcelium or Verilator; the Sail model; IMC or doris's own coverage reporting |
-| Lint    | A design's RTL, as its FuseSoC core's `lint` target describes it    | Verilator, Verible, slang and AscentLint                                    |
+| Flow     | What it checks                                                      | Tools                                                                       |
+| -------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| TestRIG  | A RISC-V core against a reference model, instruction by instruction | Xcelium or Verilator; the Sail model; IMC or doris's own coverage reporting |
+| `rtlsim` | A standalone testbench for each configured test and seed            | Verilator, Xcelium and VCS                                                  |
+| Lint     | A design's RTL, as its FuseSoC core's `lint` target describes it    | Verilator, Verible, slang and AscentLint                                    |
 
-FuseSoC resolves every design's sources in both flows. Synthesis, CDC, RDC and formal flows are planned; the roadmap in the documentation lists them with everything else that is designed but not built.
+FuseSoC resolves every design's sources across flows. Synthesis, CDC, RDC and formal flows are planned; the roadmap in the documentation lists them with everything else that is designed but not built.
+
+## Try the FIFO simulation
+
+With `doris`, FuseSoC and Verilator on your path, run the capacity test
+from the root of this checkout. The test checks that an eight-entry FIFO
+accepts eight writes and rejects the ninth.
+
+```sh
+work=$(mktemp -d)
+cp -R tests/rtlsim/hw tests/rtlsim/project.hjson "$work/"
+doris -C "$work" plan rtlsim fifo --tool verilator --test capacity --seed 42
+doris -C "$work" run rtlsim fifo --tool verilator --test capacity --seed 42
+```
+
+Look for `DORIS PASS capacity 42 11` in
+`$work/scratch/doris/rtlsim/fifo@verilator/run-capacity-42/stdout.log`.
+The [RTL simulation guide](docs/src/flows/rtlsim.md) shows how to run both
+configured seeds and inspect their individual and merged coverage.
 
 ## Compatibility
 
@@ -49,7 +68,7 @@ FuseSoC resolves every design's sources in both flows. Synthesis, CDC, RDC and f
 
 doris is a Rust tool. Install a release with `cargo install --locked doris`. From a checkout, in the dev shell (`nix develop`, or direnv), build it with `cargo build`, or `nix build` for a release binary.
 
-The flows so far are TestRIG and lint. From a repo with a `project.hjson` whose `schema` is `dv/project/1`, listing glob patterns for `design.hjson` files and flow config files such as `testrig.hjson` and `lint.hjson` under `configs`, inside the project's own dev shell so the tools are on `PATH`:
+From a repo with a `project.hjson` whose `schema` is `dv/project/1`, listing glob patterns for `design.hjson` files and flow config files such as `testrig.hjson` and `lint.hjson` under `configs`, inside the project's own dev shell so the tools are on `PATH`:
 
 ```sh
 doris validate                      # check every config file loads and matches its schema

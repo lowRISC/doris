@@ -19,16 +19,47 @@ use crate::exec::StepReport;
 use crate::flows::{self, Bindings, Role, StepResult, step_results};
 use crate::repo::{Design, Repo};
 use crate::step::{
-    Arg, ExitCodes, Invocation, Outcome, Pattern, Precheck, Progress, STDOUT, Service, Stage, Step,
-    Threads,
+    Arg, Artefact, ExitCodes, Invocation, Outcome, Pattern, Precheck, Progress, STDOUT, Service,
+    Stage, Step, Threads,
 };
 use crate::tools::{
     self, Capability, Coverage, CoverageReport, CoverageReporter, CoverageScope, Isa, ModelBuild,
-    ModelServe, SimBuild, SimRun, SimRunPlan, ToolEnv, program, sources,
+    ModelServe, SimBuild, SimRun, SimRunPlan, Simulator, ToolEnv, program, sources,
 };
 use crate::tree;
 
 pub mod report;
+
+/// Run the selected functional reporter on one simulator database.
+pub(super) fn coverage_step(
+    name: &str,
+    dir: PathBuf,
+    run: PathBuf,
+    database: &Artefact,
+    reporter: &dyn CoverageReporter,
+    merge: Option<&[Artefact]>,
+) -> Result<Step> {
+    let report = reporter.report(&CoverageReport {
+        dir: dir.clone(),
+        database: run,
+        merge: merge.map(|others| others.iter().map(|a| a.path.clone()).collect()),
+    })?;
+    let mut step = Step::with_action(name, dir, report.action).reads(database);
+    // A run with a failing test still collected coverage, and the
+    // report of it is what shows which tests are missing.
+    step.run_after_fail = merge.is_none();
+    for file in merge.unwrap_or_default() {
+        step = step.reads(file);
+    }
+    for (name, path) in report.outputs {
+        step = step.output(&name, path);
+    }
+    for (what, value) in &report.params {
+        step = step.param(what, value);
+    }
+    step.judge = report.judge;
+    Ok(step)
+}
 
 pub const RESULT_SCHEMA: &str = "dv/testrig-result/1";
 
@@ -146,6 +177,89 @@ pub struct Dut {
     pub waves: bool,
 }
 
+/// Both TestRIG and standalone jobs use the same source manager, simulator
+/// preparation and build. Each consumer reads the single compiled snapshot.
+pub(super) fn compile(
+    repo: &Repo,
+    id: &str,
+    work: &Path,
+    dut: &Dut,
+    options: &ToolOptions,
+    sim: &dyn Simulator,
+    cocotb_root: Option<&Path>,
+) -> Result<(Vec<Step>, Artefact)> {
+    let dir = |step: &str| work.join(step);
+    // filelist: the source manager's flat filelist for the core's target,
+    // then flatten: with paths relative to the flatten step.
+    let source_manager = tools::source_manager(sources::SOURCE_MANAGER, options)?;
+    let source_steps = sources::steps(
+        source_manager.as_ref(),
+        &sources::Setup {
+            core: &dut.core,
+            target: "default",
+            format: sources::FilelistFormat::Target,
+            mappings: &[],
+            top: None,
+        },
+        work,
+        &repo.cores_root,
+    )?;
+    // The filelist only names the sources. They are the filelist step's
+    // output, so what builds from the list reads both.
+    let sources = source_steps.sources();
+    let filelist = source_steps.filelist();
+
+    // build: compile and elaborate the testbench, after the step the
+    // simulator has to prepare its sources, if it has one.
+    let build_request = SimBuild {
+        cocotb_root: cocotb_root.map(Path::to_owned),
+        dir: dir("build"),
+        prepare_dir: dir("instrument"),
+        filelist: filelist.path.clone(),
+        top: dut.top.clone(),
+        defines: dut.defines.clone(),
+        parameters: dut.parameters.clone().into_iter().collect(),
+        dpi: dut.dpi.clone(),
+        uvm: dut.uvm,
+        coverage: dut.coverage.clone(),
+        waves: dut.waves,
+    };
+    // What the config asks of the simulator, it must be able to do.
+    tools::check_features(id, sim, &build_request)?;
+    let build = sim.build(&build_request)?;
+    let mut build_step = Step::exec("build", dir("build"), build.invocation)
+        .reads(&sources)
+        .reads(&filelist)
+        .output("snapshot", &build.snapshot);
+    if let Some(root) = cocotb_root {
+        build_step = build_step
+            .input("harness", root.join("share/lib/verilator/verilator.cpp"))
+            .input("vpi", root.join("libs/libcocotbvpi_verilator.so"));
+    }
+    // The simulator's build log is only of use for looking into the build.
+    if let Some(log) = &build.log {
+        build_step = build_step.debug_output("log", log);
+    }
+    for (i, source) in dut.dpi.iter().enumerate() {
+        build_step = build_step.input(&format!("dpi.{i}"), source);
+    }
+    // The step a simulator has to prepare its sources reads what the
+    // filelist names, and the build reads the filelist it writes.
+    let prepare_step = build.prepare.map(|step| {
+        let step = step.reads(&sources).reads(&filelist);
+        if let Some(prepared) = step.outputs.iter().find(|o| o.name == "filelist") {
+            build_step.reads.push(step.artefact(&prepared.name));
+        }
+        build_step.deps.push(step.name.clone());
+        step
+    });
+    let snapshot = build_step.artefact("snapshot");
+    let mut steps = vec![source_steps.setup, source_steps.flatten];
+    steps.extend(prepare_step);
+    steps.push(build_step);
+    Ok((steps, snapshot))
+}
+
 /// The flow's name, on the command line and in the project file's `tool`.
 pub const NAME: &str = "testrig";
 
@@ -190,6 +304,9 @@ impl TestrigConfig {
         let capabilities: Vec<Capability> = ROLES.iter().map(|r| r.capability).collect();
         self.tools.check(NAME, &capabilities)?;
         crate::config::check_tags(&self.tags)?;
+        if self.dut.coverage.as_ref().is_some_and(|c| c.code) {
+            bail!("code coverage is only available in rtlsim");
+        }
         Isa::parse(&self.arch)?;
         Ok(())
     }
@@ -231,7 +348,7 @@ impl std::str::FromStr for Seed {
         }
         s.parse()
             .map(Seed::Fixed)
-            .map_err(|_| format!("`{s}` is not `random` or a number up to {}", u32::MAX))
+            .map_err(|_| String::from("use one seed number. RTL simulation uses 1 through 2147483647. See --help for TestRIG choices"))
     }
 }
 
@@ -399,6 +516,12 @@ fn plan_job(
     // The reporter that reads the simulator's databases, unless config
     // binds one. A bound one that can't read them is a mistake.
     let reporter = if cfg.dut.collects_coverage() {
+        if !sim.features().coverage {
+            bail!(
+                "job `{id}` needs functional coverage from its simulator, and `{}` has none",
+                sim.name()
+            );
+        }
         let reporter = match bindings.get(COVERAGE) {
             Some(name) => name.to_owned(),
             None => tools::default_reporter(&sim.coverage_format())?,
@@ -454,65 +577,8 @@ fn plan_job(
     .input("source", &cfg.engine.source)
     .output("binary", &engine_bin);
 
-    // filelist: the source manager's flat filelist for the core's target,
-    // then flatten: with paths relative to the flatten step.
-    let source_manager = tools::source_manager(sources::SOURCE_MANAGER, &cfg.tools)?;
-    let source_steps = sources::steps(
-        source_manager.as_ref(),
-        &sources::Setup {
-            core: &cfg.dut.core,
-            target: "default",
-            format: sources::FilelistFormat::Target,
-            mappings: &[],
-            top: None,
-        },
-        &work,
-        &repo.cores_root,
-    )?;
-    // The filelist only names the sources. They are the filelist step's
-    // output, so what builds from the list reads both.
-    let sources = source_steps.sources();
-    let filelist = source_steps.filelist();
-
-    // build: compile and elaborate the testbench, after the step the
-    // simulator has to prepare its sources, if it has one.
-    let build_request = SimBuild {
-        dir: dir("build"),
-        prepare_dir: dir("instrument"),
-        filelist: filelist.path.clone(),
-        top: cfg.dut.top.clone(),
-        defines: cfg.dut.defines.clone(),
-        parameters: cfg.dut.parameters.clone().into_iter().collect(),
-        dpi: cfg.dut.dpi.clone(),
-        uvm: cfg.dut.uvm,
-        coverage: cfg.dut.coverage.clone(),
-        waves: cfg.dut.waves,
-    };
-    // What the config asks of the simulator, it must be able to do.
-    tools::check_features(&id, sim.as_ref(), &build_request)?;
-    let build = sim.build(&build_request)?;
-    let mut build_step = Step::exec("build", dir("build"), build.invocation)
-        .reads(&sources)
-        .reads(&filelist)
-        .output("snapshot", &build.snapshot);
-    // The simulator's build log is only of use for looking into the build.
-    if let Some(log) = &build.log {
-        build_step = build_step.debug_output("log", log);
-    }
-    for (i, source) in cfg.dut.dpi.iter().enumerate() {
-        build_step = build_step.input(&format!("dpi.{i}"), source);
-    }
-    // The step a simulator has to prepare its sources reads what the
-    // filelist names, and the build reads the filelist it writes.
-    let prepare_step = build.prepare.map(|step| {
-        let step = step.reads(&sources).reads(&filelist);
-        if let Some(prepared) = step.outputs.iter().find(|o| o.name == "filelist") {
-            build_step.reads.push(step.artefact(&prepared.name));
-        }
-        build_step.deps.push(step.name.clone());
-        step
-    });
-    let snapshot = build_step.artefact("snapshot");
+    let (simulation, snapshot) =
+        compile(repo, &id, &work, &cfg.dut, &cfg.tools, sim.as_ref(), None)?;
     let emulator = model_step.artefact("emulator");
     let engine = engine_step.artefact("binary");
 
@@ -530,6 +596,7 @@ fn plan_job(
         dir: run_dir.join("dut"),
         build_dir: dir("build"),
         uvm_test: cfg.dut.test.clone(),
+        seed: None,
         coverage: cfg.dut.collects_coverage(),
         waves: cfg.dut.waves,
         env: vec![("RVFI_DII_PORT".to_owned(), Arg::port(PORT_DUT))],
@@ -631,35 +698,21 @@ fn plan_job(
         .coverage
         .as_ref()
         .map(|_| run_step.artefact("dut.coverage"));
-    let mut steps = vec![
-        model_step,
-        engine_step,
-        source_steps.setup,
-        source_steps.flatten,
-    ];
-    steps.extend(prepare_step);
-    steps.extend([build_step, run_step]);
+    let mut steps = vec![model_step, engine_step];
+    steps.extend(simulation);
+    steps.push(run_step);
 
     // coverage: reports on what the run collected, with the reporter that
     // reads the simulator's database.
     if let (Some(db), Some(reporter), Some(database)) = (&sim_run.coverage, &reporter, &database) {
-        let report = reporter.report(&CoverageReport {
-            dir: dir(COVERAGE_STEP),
-            database: db.run.clone(),
-        })?;
-        let mut step =
-            Step::with_action(COVERAGE_STEP, dir(COVERAGE_STEP), report.action).reads(database);
-        // A run with a failing test still collected coverage, and the
-        // report of it is what shows which tests are missing.
-        step.run_after_fail = true;
-        for (name, path) in report.outputs {
-            step = step.output(&name, path);
-        }
-        for (what, value) in &report.params {
-            step = step.param(what, value);
-        }
-        step.judge = report.judge;
-        steps.push(step);
+        steps.push(coverage_step(
+            COVERAGE_STEP,
+            dir(COVERAGE_STEP),
+            db.run.clone(),
+            database,
+            reporter.as_ref(),
+            None,
+        )?);
     }
 
     // Composite steps become their children before anything names a step.
@@ -1224,8 +1277,8 @@ mod tests {
             "tool.dut: simulator `verilator` is named twice"
         );
         assert_eq!(
-            message("    dut: vcs\n    reference: sail\n"),
-            "tool.dut: unknown simulator `vcs`; known simulators: xcelium, verilator"
+            message("    dut: unknown_sim\n    reference: sail\n"),
+            "tool.dut: unknown simulator `unknown_sim`; known simulators: xcelium, verilator, vcs"
         );
         assert_eq!(
             message("    dut: xcelium\n    reference: sail\n    coverage: urg\n"),
@@ -1250,14 +1303,14 @@ mod tests {
         let cfg = config("    dut: xcelium\n");
         assert_eq!(simulators(&cfg, Some(&defaults)), ["xcelium"]);
         // A default is checked like any binding.
-        let bad: RoleTools = serde_json::from_str(r#"{"dut": "vcs"}"#).unwrap();
+        let bad: RoleTools = serde_json::from_str(r#"{"dut": "unknown_sim"}"#).unwrap();
         assert_eq!(
             format!(
                 "{:#}",
                 flows::check_defaults(NAME, ROLES, &bad).unwrap_err()
             ),
-            "the project file's tool.testrig.dut: unknown simulator `vcs`; known simulators: \
-             xcelium, verilator"
+            "the project file's tool.testrig.dut: unknown simulator `unknown_sim`; known simulators: \
+             xcelium, verilator, vcs"
         );
         flows::check_defaults(NAME, ROLES, &defaults).unwrap();
     }

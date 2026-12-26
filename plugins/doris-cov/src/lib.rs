@@ -42,6 +42,7 @@ struct Options {}
 #[serde(deny_unknown_fields)]
 struct Report {
     database: String,
+    merge: Option<Vec<String>>,
 }
 
 struct DorisCov;
@@ -70,8 +71,25 @@ impl tool::Guest for DorisCov {
     }
 
     fn run(_opts: String, call: String, dir: String) -> Result<(), String> {
-        let Report { database } = serde_json::from_str(&call).map_err(|e| e.to_string())?;
+        let Report { database, merge } = serde_json::from_str(&call).map_err(|e| e.to_string())?;
         let dat = fs::read_to_string(&database).map_err(|e| format!("reading {database}: {e}"))?;
+        let dat = if let Some(paths) = merge {
+            use verilator_cov::database::Database;
+            let mut db = Database::parse(&dat)?;
+            let mut cases = vec![db.code()];
+            for path in paths {
+                let next = Database::parse(&fs::read_to_string(&path)?)?;
+                cases.push(next.code());
+                db.merge(next)?;
+            }
+            let counters = serde_json::json!({"cases":cases, "merged":db.code()});
+            fs::write(&join(&dir, "code.json"), counters.to_string())?;
+            let merged = db.render();
+            fs::write(&join(&dir, "merged.dat"), merged.clone())?;
+            merged
+        } else {
+            dat
+        };
         let bins = read_bins(&dat);
         let summary = serde_json::to_string_pretty(&summarise(&bins)).map_err(|e| e.to_string())?;
         fs::write(&join(&dir, SUMMARY), summary + "\n")?;
@@ -94,19 +112,24 @@ impl coverage_reporter::Guest for DorisCov {
     fn report(_opts: String, req: ReportRequest) -> Result<ReportPlan, String> {
         let call = serde_json::to_string(&Report {
             database: req.database,
+            merge: req.merge.clone(),
         })
         .map_err(|e| e.to_string())?;
         let output = |name: &str, file: &str| NamedPath {
             name: name.into(),
             path: join(&req.dir, file),
         };
+        let mut outputs = vec![
+            output("summary", SUMMARY),
+            output("detail", DETAIL),
+            output("html", HTML),
+        ];
+        if req.merge.is_some() {
+            outputs.extend([output("merged", "merged.dat"), output("code", "code.json")]);
+        }
         Ok(ReportPlan {
             action: ReportAction::Call(call),
-            outputs: vec![
-                output("summary", SUMMARY),
-                output("detail", DETAIL),
-                output("html", HTML),
-            ],
+            outputs,
             judge: None,
         })
     }

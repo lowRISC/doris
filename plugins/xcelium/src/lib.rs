@@ -66,6 +66,7 @@ impl tool::Guest for Xcelium {
             licensing: Some(Licensing {
                 queue_args: vec!["-licqueue".into()],
                 no_licence: flexnet_no_licence(),
+                licence_resumed: vec![],
                 logs: vec![],
             }),
         }
@@ -95,6 +96,7 @@ impl tool::Guest for Xcelium {
 impl simulator::Guest for Xcelium {
     fn features(_opts: String) -> SimFeatures {
         SimFeatures {
+            code_coverage: false,
             coverage: true,
             waves: true,
             dpi: true,
@@ -175,6 +177,17 @@ impl simulator::Guest for Xcelium {
             }))
             .args(["-64bit", "-R", "-snapshot", SNAPSHOT])
             .args(["-l", "run.log"]);
+        if let Some(seed) = req.seed {
+            if opts
+                .run
+                .args
+                .iter()
+                .any(|a| a.to_ascii_lowercase().starts_with("-svseed"))
+            {
+                return Err("native seed conflicts with -svseed".into());
+            }
+            inv = inv.arg("-svseed").arg(seed.to_string());
+        }
         let test = req.uvm_test.as_deref().unwrap_or(COV_TEST);
         if req.coverage {
             inv = inv.args([

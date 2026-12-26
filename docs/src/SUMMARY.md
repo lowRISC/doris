@@ -20,6 +20,7 @@ SPDX-License-Identifier: Apache-2.0
   - [Results and reports](running/results.md)
 - [Flows](flows/index.md)
   - [TestRIG](flows/testrig.md)
+  - [RTL simulation](flows/rtlsim.md)
   - [Lint](flows/lint.md)
   - [CDC and RDC](flows/crossing.md)
 - [Steps](steps/index.md)

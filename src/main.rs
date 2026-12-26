@@ -42,7 +42,7 @@ use crate::cores::{Core, Cores, Resolved};
 use crate::exec::CacheStatus;
 use crate::flows::crossing;
 use crate::flows::testrig::{self, Mode};
-use crate::flows::{Job, lint};
+use crate::flows::{Job, lint, rtlsim};
 use crate::repo::{Design, Diagnostics, Repo};
 use crate::step::{Action, Outcome, Step};
 use crate::tools::Crossing;
@@ -161,6 +161,8 @@ enum ReportCmd {
 #[derive(Clone, Copy, ValueEnum)]
 enum Flow {
     Testrig,
+    #[value(name = "rtlsim")]
+    RtlSim,
     Lint,
     Cdc,
     Rdc,
@@ -168,12 +170,19 @@ enum Flow {
 
 impl Flow {
     /// Every flow, in the order `doris flows` lists them.
-    const ALL: [Flow; 4] = [Flow::Testrig, Flow::Lint, Flow::Cdc, Flow::Rdc];
+    const ALL: [Flow; 5] = [
+        Flow::Testrig,
+        Flow::RtlSim,
+        Flow::Lint,
+        Flow::Cdc,
+        Flow::Rdc,
+    ];
 
     /// The name the command line uses.
     fn name(self) -> &'static str {
         match self {
             Flow::Testrig => "testrig",
+            Flow::RtlSim => rtlsim::NAME,
             Flow::Lint => "lint",
             Flow::Cdc => "cdc",
             Flow::Rdc => "rdc",
@@ -185,7 +194,7 @@ impl Flow {
         match self {
             Flow::Cdc => Some(Crossing::Cdc),
             Flow::Rdc => Some(Crossing::Rdc),
-            Flow::Testrig | Flow::Lint => None,
+            Flow::Testrig | Flow::RtlSim | Flow::Lint => None,
         }
     }
 
@@ -279,10 +288,23 @@ struct Selection {
     #[arg(long, value_name = "N", conflicts_with = "replay",
           value_parser = clap::value_parser!(u32).range(1..))]
     tests: Option<u32>,
-    /// TestRIG: generate the tests from this seed, instead of the config
-    /// file's `tests.seed`. `random` picks a new one. A run with a seed it
+    /// rtlsim: run only the configured test of this name. Every chosen job
+    /// must be an rtlsim job.
+    #[arg(long, value_name = "NAME")]
+    test: Option<String>,
+    /// The seed to run with. When every chosen job is an rtlsim job, each
+    /// chosen numeric test runs with this seed alone, a number from 1 through
+    /// 2147483647. A seedless test keeps its one case, and at least one chosen
+    /// case must be numeric. Otherwise TestRIG generates its tests from it, instead of
+    /// the config file's `tests.seed`. TestRIG takes a number from 0 through
+    /// 4294967295, or `random` to pick a new one. A TestRIG run with a seed it
     /// has had before is taken from the cache.
-    #[arg(long, value_name = "N|random", conflicts_with = "replay")]
+    #[arg(
+        long,
+        value_name = "SEED",
+        conflicts_with = "replay",
+        allow_negative_numbers = true
+    )]
     seed: Option<testrig::Seed>,
 }
 
@@ -644,10 +666,11 @@ fn command(ui: &Ui, repo: &Repo, cmd: Cmd, settings: &settings::Settings) -> Res
 
 /// Each flow, and the config file a design has for it, if any. New flows
 /// are added here, and `doris flows` gains a column and a tree branch.
-fn design_flows(d: &Design) -> [(Flow, Option<&PathBuf>); 4] {
+fn design_flows(d: &Design) -> [(Flow, Option<&PathBuf>); Flow::ALL.len()] {
     Flow::ALL.map(|flow| {
         let file = match flow {
             Flow::Testrig => d.testrig.as_ref().map(|f| &f.file),
+            Flow::RtlSim => d.rtlsim.as_ref().map(|f| &f.file),
             Flow::Lint => d.lint.as_ref().map(|f| &f.file),
             Flow::Cdc | Flow::Rdc => flow
                 .crossing()
@@ -753,6 +776,7 @@ fn design_tags(d: &Design) -> Vec<String> {
     for flow in Flow::ALL {
         let own = match flow {
             Flow::Testrig => d.testrig.as_ref().map(|c| &c.config.tags),
+            Flow::RtlSim => d.rtlsim.as_ref().map(|c| &c.config.tags),
             Flow::Lint => d.lint.as_ref().map(|c| &c.config.tags),
             Flow::Cdc | Flow::Rdc => flow
                 .crossing()
@@ -1000,6 +1024,7 @@ fn write_reports(ui: &Ui, repo: &Repo, flow: Flow, designs: &[String]) -> Result
     let dir = flow_dir(repo, flow);
     let written = match flow {
         Flow::Testrig => testrig::report::write(&dir, designs)?,
+        Flow::RtlSim => rtlsim::report::write(&dir, designs)?,
         Flow::Lint => lint::report::write(&dir, designs)?,
         Flow::Cdc => crossing::report::write(Crossing::Cdc, &dir, designs)?,
         Flow::Rdc => crossing::report::write(Crossing::Rdc, &dir, designs)?,
@@ -1324,6 +1349,7 @@ fn validate(ui: &Ui, diag: &Diagnostics) -> ExitCode {
 fn configures(design: &Design, flow: Flow) -> bool {
     match flow {
         Flow::Testrig => design.testrig.is_some(),
+        Flow::RtlSim => design.rtlsim.is_some(),
         Flow::Lint => design.lint.is_some(),
         Flow::Cdc => design.cdc.is_some(),
         Flow::Rdc => design.rdc.is_some(),
@@ -1378,6 +1404,24 @@ struct Chosen {
     nothing: Option<String>,
 }
 
+/// Check that a selection's TestRIG options apply. `testrig` is whether it
+/// has a TestRIG job, and `rtlsim` whether its `--seed` can be rtlsim's.
+fn testrig_options(sel: &Selection, testrig: bool, rtlsim: bool) -> Result<()> {
+    if testrig {
+        return Ok(());
+    }
+    if sel.replay {
+        bail!("--replay is a TestRIG option, and the selection has no TestRIG job");
+    }
+    if let Some(n) = sel.tests {
+        bail!("--tests {n} is a TestRIG option, and the selection has no TestRIG job");
+    }
+    if sel.seed.is_some() && !rtlsim {
+        bail!("--seed needs a TestRIG job or a selection of only rtlsim jobs");
+    }
+    Ok(())
+}
+
 /// Plan every job of the flows a selection names, and choose from them by
 /// its designs, job IDs and filters (see `select`).
 fn choose_jobs(ui: &Ui, repo: &Repo, sel: &Selection) -> Result<Chosen> {
@@ -1395,6 +1439,13 @@ fn choose_jobs(ui: &Ui, repo: &Repo, sel: &Selection) -> Result<Chosen> {
         .enumerate()
         .position(|(i, a)| Flow::named(a).is_some() && (i == 0 || !is_design(a)));
     let explicit = at.and_then(|i| Flow::named(&c.args[i]));
+    if explicit.is_none()
+        && c.args.first().is_some_and(|a| a == "sim")
+        && !is_design("sim")
+        && repo.designs.iter().any(|d| d.rtlsim.is_some())
+    {
+        bail!("the simulation flow is now called `rtlsim`");
+    }
     let args: Vec<&String> = c
         .args
         .iter()
@@ -1564,11 +1615,8 @@ fn choose_jobs(ui: &Ui, repo: &Repo, sel: &Selection) -> Result<Chosen> {
         bail!("no design configures a flow the selection chooses");
     }
     let has = |flow: Flow| flows.iter().any(|f| f.name() == flow.name());
-    if !has(Flow::Testrig) && (sel.replay || sel.tests.is_some() || sel.seed.is_some()) {
-        bail!(
-            "--replay, --tests and --seed are TestRIG options, and the selection has no TestRIG job"
-        );
-    }
+    // A numeric `--seed` can be rtlsim's too: the chosen jobs decide below.
+    testrig_options(sel, has(Flow::Testrig), has(Flow::RtlSim))?;
     for d in &exact {
         if !flows.iter().any(|&f| configures(d, f)) {
             match explicit {
@@ -1596,6 +1644,13 @@ fn choose_jobs(ui: &Ui, repo: &Repo, sel: &Selection) -> Result<Chosen> {
             Flow::Testrig => {
                 for d in designs {
                     for job in testrig::plan(repo, d, mode, sel.tests, sel.seed)? {
+                        planned.push(Box::new(job));
+                    }
+                }
+            }
+            Flow::RtlSim => {
+                for d in designs {
+                    for job in rtlsim::plan(repo, d, &rtlsim::Pick::default())? {
                         planned.push(Box::new(job));
                     }
                 }
@@ -1640,6 +1695,7 @@ fn choose_jobs(ui: &Ui, repo: &Repo, sel: &Selection) -> Result<Chosen> {
     for &flow in &flows {
         let of_flow = match flow {
             Flow::Testrig => testrig::ROLES,
+            Flow::RtlSim => rtlsim::ROLES,
             Flow::Lint => lint::ROLES,
             Flow::Cdc => Crossing::Cdc.roles(),
             Flow::Rdc => Crossing::Rdc.roles(),
@@ -1666,6 +1722,60 @@ fn choose_jobs(ui: &Ui, repo: &Repo, sel: &Selection) -> Result<Chosen> {
         .filter(|(i, _)| kept.contains(i))
         .map(|(_, j)| j)
         .collect();
+
+    // The chosen jobs decide whether `--test` applies and whose `--seed` is.
+    let rtlsim_only = !chosen.is_empty() && chosen.iter().all(|j| j.attrs().flow == rtlsim::NAME);
+    let testrig_chosen = chosen
+        .iter()
+        .any(|j| j.attrs().flow == Flow::Testrig.name());
+    if let Some(test) = sel.test.as_ref().filter(|_| !rtlsim_only) {
+        bail!("--test {test} chooses an rtlsim test, and not every chosen job is an rtlsim job");
+    }
+    testrig_options(sel, testrig_chosen, rtlsim_only)?;
+    let seed = match sel.seed.filter(|_| rtlsim_only) {
+        None => None,
+        Some(testrig::Seed::Fixed(n)) if rtlsim::SEEDS.contains(&n) => Some(n),
+        Some(testrig::Seed::Fixed(n)) => {
+            bail!("--seed {n}: an rtlsim seed is from 1 through 2147483647")
+        }
+        Some(testrig::Seed::Random) => {
+            bail!("--seed random: an rtlsim seed is a number from 1 through 2147483647")
+        }
+    };
+    // Plan the chosen rtlsim jobs again with the one test or seed: only
+    // their designs, so a test that a design left out lacks is no error.
+    let chosen = match rtlsim_only && (sel.test.is_some() || seed.is_some()) {
+        false => chosen,
+        true => {
+            let pick = rtlsim::Pick {
+                test: sel.test.clone(),
+                seed,
+            };
+            let ids: BTreeSet<&str> = chosen.iter().map(|j| j.id()).collect();
+            let designs: BTreeSet<&str> = chosen.iter().map(|j| j.design()).collect();
+            let mut again = Vec::new();
+            for d in repo
+                .designs
+                .iter()
+                .filter(|d| designs.contains(d.qualified().as_str()))
+            {
+                for job in rtlsim::plan(repo, d, &pick)? {
+                    if ids.contains(job.id()) {
+                        again.push(job);
+                    }
+                }
+            }
+            // Across the whole selection, never per job: seedless tests keep
+            // their one case, and the override must change at least one case.
+            if let Some(n) = seed {
+                rtlsim::check_override(n, &again)?;
+            }
+            again
+                .into_iter()
+                .map(|j| Box::new(j) as Box<dyn Job>)
+                .collect::<Vec<_>>()
+        }
+    };
 
     let mut directories = BTreeMap::new();
     for job in &chosen {
@@ -2381,6 +2491,11 @@ fn resources(
         repo.designs
             .iter()
             .find_map(|d| match args.flow {
+                Flow::RtlSim => d
+                    .rtlsim
+                    .as_ref()
+                    .filter(|f| rel(&f.file) == file)
+                    .map(|f| &f.config.resources),
                 Flow::Lint => d
                     .lint
                     .as_ref()
@@ -2815,6 +2930,7 @@ mod tests {
             mappings: Vec::new(),
             tags: Vec::new(),
             testrig: None,
+            rtlsim: None,
             lint: lint.map(|f| FlowConfig {
                 file: Path::new(dir).join(f),
                 config: serde_json::from_str(r#"{"schema": "dv/lint/1"}"#).unwrap(),
@@ -2834,17 +2950,17 @@ mod tests {
         assert_eq!(
             flows_table(&ui, &designs, false),
             [
-                "DESIGN  TESTRIG  LINT  CDC  RDC",
-                "aes     -        yes   -    -",
-                "kmac    -        -     -    -"
+                "DESIGN  TESTRIG  RTLSIM  LINT  CDC  RDC",
+                "aes     -        -       yes   -    -",
+                "kmac    -        -       -     -    -"
             ]
         );
         assert_eq!(
             flows_table(&ui, &designs, true),
             [
-                "DESIGN  DESIGN FILE              TESTRIG  LINT             CDC  RDC",
-                "aes     hw/ip/aes/design.hjson   -        lint/lint.hjson  -    -",
-                "kmac    hw/ip/kmac/design.hjson  -        -                -    -",
+                "DESIGN  DESIGN FILE              TESTRIG  RTLSIM  LINT             CDC  RDC",
+                "aes     hw/ip/aes/design.hjson   -        -       lint/lint.hjson  -    -",
+                "kmac    hw/ip/kmac/design.hjson  -        -       -                -    -",
             ]
         );
         // With no cores, every design is a root.

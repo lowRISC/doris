@@ -12,6 +12,13 @@ path = ["Cargo.lock", "flake.lock"]
 SPDX-FileCopyrightText = "lowRISC and contributors."
 SPDX-License-Identifier = "Apache-2.0"
 
+# FuseSoC core file: "CAPI=2:" must be its first line, so it has no room for a
+# header.
+[[annotations]]
+path = ["tests/rtlsim/hw/capacity.core"]
+SPDX-FileCopyrightText = "lowRISC and contributors."
+SPDX-License-Identifier = "Apache-2.0"
+
 # Vendored: plotly.js, as Plotly distributes it. THIRD_PARTY_NOTICES.md lists
 # the notices of what it bundles.
 [[annotations]]

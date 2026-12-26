@@ -931,6 +931,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "plugin-vcs"
+version = "0.1.0"
+dependencies = [
+ "doris-plugin",
+ "serde",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "plugin-verible"
 version = "0.1.0"
 dependencies = [

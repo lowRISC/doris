@@ -165,7 +165,8 @@ A step holds **resources** for as long as it runs: CPU threads, memory, disk spa
 | `threads`    | CPU threads                            | The machine's CPU threads             | Every step: one for each of its processes, or every thread for a parallel build |
 | `memory`     | Bytes of memory                        | The machine's memory                  | Steps the flow's config gives a `memory`                                        |
 | `disk`       | Bytes of disk in the scratch directory | The space free there when a step asks | Steps the flow's config gives a `disk`                                          |
-| `xcelium`    | Xcelium licences                       | The CPU threads, at most 16           | One by each `xrun`: TestRIG's `build` and `run` steps with Xcelium              |
+| `xcelium`    | Xcelium licences                       | The CPU threads, at most 16           | One per `xrun` during build and run in TestRIG and rtlsim                       |
+| `vcs`        | VCS licences                           | The CPU threads, at most 16           | One per `vcs` build and one per `simv` run in rtlsim                            |
 | `imc`        | IMC licences                           | The CPU threads, at most 16           | One by each `imc`: TestRIG's `coverage` step for an Xcelium job                 |
 | `ascentlint` | AscentLint licences                    | The CPU threads, at most 16           | One by each `ascentlint`: the Lint flow's `lint` step with AscentLint           |
 
@@ -235,7 +236,7 @@ A pool only counts the licences one run asks for. Other people, CI and other run
 | `licences.wait`  | A step whose tool gets no licence                                                                                                                                                                                    |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `doris`, default | Ends, gives back everything it holds, and is started again later. Meanwhile other steps that are ready run in its place: an open-source tool's, one that needs no licence, or another tool's whose licences are free |
-| `tool`           | Waits in the licence server's queue, as the tool's own option makes it: Xcelium's and IMC's `-licqueue`, AscentLint's `-wait_license`. It holds its place, its threads and its memory while it waits                 |
+| `tool`           | Waits in the licence server's queue using `-licqueue` for Xcelium and IMC, `+vcs+lic+wait` for VCS or `-wait_license` for AscentLint. It holds its place, threads and memory while it waits                          |
 | `fail`           | Ends with a `setup error` at once                                                                                                                                                                                    |
 
 - **A tool's plugin says how it reports no licence**: for the tools built in, FlexNet's error -4, `Licensed number of users already reached`, in the tool's output or its log. Other licensing errors, such as a licence server that can't be reached, are not waited out. The step ends as it otherwise would, since someone has to look at it.

@@ -16,6 +16,7 @@ use crate::config::{
 use crate::flows;
 use crate::flows::crossing::{self, CrossingConfig};
 use crate::flows::lint::{self, LintConfig};
+use crate::flows::rtlsim::{self, RtlSimConfig};
 use crate::flows::testrig::{self, TestrigConfig};
 use crate::tools::Crossing;
 
@@ -55,6 +56,7 @@ pub struct Design {
     /// config's own are in its `config.tags`.
     pub tags: Vec<String>,
     pub testrig: Option<FlowConfig<TestrigConfig>>,
+    pub rtlsim: Option<FlowConfig<RtlSimConfig>>,
     pub lint: Option<FlowConfig<LintConfig>>,
     pub cdc: Option<FlowConfig<CrossingConfig>>,
     pub rdc: Option<FlowConfig<CrossingConfig>>,
@@ -172,12 +174,13 @@ impl Repo {
         for (flow, table) in project.tool {
             let roles = match flow.as_str() {
                 testrig::NAME => testrig::ROLES,
+                rtlsim::NAME => rtlsim::ROLES,
                 lint::NAME => lint::ROLES,
                 "cdc" => Crossing::Cdc.roles(),
                 "rdc" => Crossing::Rdc.roles(),
                 _ => {
                     diag.errors.push(anyhow!(
-                        "{}: tool.{flow}: no flow is named `{flow}`; the flows are: {}, {}, cdc, rdc",
+                        "{}: tool.{flow}: no flow is named `{flow}`; the flows are: {}, {}, rtlsim, cdc, rdc",
                         file.display(),
                         testrig::NAME,
                         lint::NAME
@@ -514,6 +517,27 @@ impl Loader<'_> {
                     config: cfg,
                 });
             }
+            Some(rtlsim::SCHEMA) => {
+                let cfg: RtlSimConfig = config::load(file, rtlsim::SCHEMA)?;
+                cfg.validate(self.tool_defaults.get(rtlsim::NAME))
+                    .with_context(|| file.display().to_string())?;
+                let design_file = owning_design(self.root, file)?;
+                let Some(design) = self.design(&design_file) else {
+                    return Ok(());
+                };
+                if let Some(prev) = &design.rtlsim {
+                    bail!(
+                        "design `{}` has two rtlsim configs: {} and {}",
+                        design.name,
+                        prev.file.display(),
+                        file.display()
+                    );
+                }
+                design.rtlsim = Some(FlowConfig {
+                    file: file.to_owned(),
+                    config: cfg,
+                });
+            }
             Some(lint::SCHEMA) => {
                 let cfg: LintConfig = config::load(file, lint::SCHEMA)?;
                 cfg.validate(self.tool_defaults.get(lint::NAME))
@@ -591,10 +615,11 @@ impl Loader<'_> {
                 });
             }
             Some(other) => bail!(
-                "{}: unknown schema `{other}`; known: {DESIGN_SCHEMA}, {}, {}, {}, {}",
+                "{}: unknown schema `{other}`; known: {DESIGN_SCHEMA}, {}, {}, {}, {}, {}",
                 file.display(),
                 testrig::SCHEMA,
                 lint::SCHEMA,
+                rtlsim::SCHEMA,
                 crossing::CDC_SCHEMA,
                 crossing::RDC_SCHEMA
             ),
@@ -632,6 +657,7 @@ impl Loader<'_> {
                         mappings: d.mappings,
                         tags: d.tags,
                         testrig: None,
+                        rtlsim: None,
                         lint: None,
                         cdc: None,
                         rdc: None,
@@ -1137,10 +1163,10 @@ mod tests {
         put(
             &root,
             "ip/aes/dv/testrig.hjson",
-            &testrig("").replace("dut: xcelium", "dut: vcs"),
+            &testrig("").replace("dut: xcelium", "dut: unknown_sim"),
         );
         let err = discover_err(&root);
-        assert!(err.contains("unknown simulator `vcs`"), "{err}");
+        assert!(err.contains("unknown simulator `unknown_sim`"), "{err}");
         fs::remove_dir_all(root).unwrap();
     }
 

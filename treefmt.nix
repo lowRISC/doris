@@ -36,6 +36,8 @@
       "*.nix"
       "*.py"
       "*.sh"
+      "*.sv"
+      "*.hjson"
       "*.md"
       "*.svg"
       "*.html"

@@ -156,6 +156,7 @@ fn describe(kind: Kind) -> Info {
         licensing: Some(Licensing {
             queue_args: vec![],
             no_licence: flexnet_no_licence(),
+            licence_resumed: vec![],
             logs: vec![kind.log()],
         }),
     }

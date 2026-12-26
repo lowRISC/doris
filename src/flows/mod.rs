@@ -6,6 +6,7 @@
 
 pub mod crossing;
 pub mod lint;
+pub mod rtlsim;
 pub mod testrig;
 
 use std::collections::BTreeMap;
@@ -682,6 +683,7 @@ pub fn git_revision(root: &Path) -> Option<String> {
 pub enum JobResult {
     Testrig(testrig::TestrigResult),
     Lint(lint::LintResult),
+    RtlSim(rtlsim::RtlSimResult),
     /// CDC or RDC, as its schema says.
     Crossing(crossing::CrossingResult),
 }
@@ -697,13 +699,15 @@ impl JobResult {
         match header.schema.as_str() {
             testrig::RESULT_SCHEMA => Ok(JobResult::Testrig(serde_json::from_slice(json)?)),
             lint::RESULT_SCHEMA => Ok(JobResult::Lint(serde_json::from_slice(json)?)),
+            rtlsim::RESULT_SCHEMA => Ok(JobResult::RtlSim(rtlsim::parse_result(json)?)),
             crossing::CDC_RESULT_SCHEMA | crossing::RDC_RESULT_SCHEMA => {
                 Ok(JobResult::Crossing(serde_json::from_slice(json)?))
             }
             other => bail!(
-                "its schema is `{other}`, and this doris reports on `{}`, `{}`, `{}` and `{}`",
+                "its schema is `{other}`, and this doris reports on `{}`, `{}`, `{}`, `{}` and `{}`",
                 testrig::RESULT_SCHEMA,
                 lint::RESULT_SCHEMA,
+                rtlsim::RESULT_SCHEMA,
                 crossing::CDC_RESULT_SCHEMA,
                 crossing::RDC_RESULT_SCHEMA
             ),
@@ -714,6 +718,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(r) => &r.job,
             JobResult::Lint(r) => &r.job,
+            JobResult::RtlSim(r) => &r.job,
             JobResult::Crossing(r) => &r.job,
         }
     }
@@ -723,6 +728,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(_) => "testrig",
             JobResult::Lint(_) => "lint",
+            JobResult::RtlSim(_) => rtlsim::NAME,
             JobResult::Crossing(r) => r.kind().name(),
         }
     }
@@ -731,6 +737,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(r) => &r.outcome,
             JobResult::Lint(r) => &r.outcome,
+            JobResult::RtlSim(r) => &r.outcome,
             JobResult::Crossing(r) => &r.outcome,
         }
     }
@@ -739,6 +746,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(r) => &r.steps,
             JobResult::Lint(r) => &r.steps,
+            JobResult::RtlSim(r) => &r.steps,
             JobResult::Crossing(r) => &r.steps,
         }
     }
@@ -748,6 +756,7 @@ impl JobResult {
         match self {
             JobResult::Testrig(r) => testrig::report::job_page(r, links),
             JobResult::Lint(r) => lint::report::job_page(r, links),
+            JobResult::RtlSim(r) => rtlsim::report::job_page(r, links),
             JobResult::Crossing(r) => crossing::report::job_page(r, links),
         }
     }
@@ -760,6 +769,13 @@ pub fn run_index(title: &str, about: &[(&str, String)], results: &[JobResult]) -
         .iter()
         .filter_map(|r| match r {
             JobResult::Testrig(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    let rtlsim: Vec<&rtlsim::RtlSimResult> = results
+        .iter()
+        .filter_map(|r| match r {
+            JobResult::RtlSim(r) => Some(r),
             _ => None,
         })
         .collect();
@@ -779,6 +795,8 @@ pub fn run_index(title: &str, about: &[(&str, String)], results: &[JobResult]) -
         .collect();
     if !testrig.is_empty() {
         Some(testrig::report::run_index(title, about, &testrig))
+    } else if !rtlsim.is_empty() {
+        Some(rtlsim::report::run_index(title, about, &rtlsim))
     } else if !lint.is_empty() {
         Some(lint::report::run_index(title, about, &lint))
     } else if !crossing.is_empty() {
@@ -803,9 +821,281 @@ mod tests {
             mappings: Vec::new(),
             tags: tags.iter().map(|t| t.to_string()).collect(),
             testrig: None,
+            rtlsim: None,
             lint: None,
             cdc: None,
             rdc: None,
+        }
+    }
+
+    #[test]
+    fn rtlsim_results_use_v0_and_need_a_matching_job_id() {
+        let result = |job: &str| {
+            serde_json::json!({
+                "schema":"dv/rtlsim-result/0", "seed_policy":"per_case", "job":job, "dut":"fifo",
+                "tool":{"simulator":"verilator"}, "versions":{}, "produced_by":"doris", "tags":[],
+                "timestamp":"2026-12-22T00:00:00Z", "outcome":"failed", "tests":[], "steps":[]
+            })
+            .to_string()
+        };
+        let job = JobResult::parse(result("rtlsim/fifo@verilator").as_bytes()).unwrap();
+        assert_eq!(job.flow(), "rtlsim");
+        assert_eq!(job.job(), "rtlsim/fifo@verilator");
+        for id in [
+            "sim/fifo@verilator",
+            "rtlsim/fir@verilator",
+            "rtlsim/fifo@vcs",
+        ] {
+            let Err(err) = JobResult::parse(result(id).as_bytes()) else {
+                panic!("accepted mismatched job `{id}`");
+            };
+            let cause = format!("{err:#}");
+            assert!(cause.contains("job ID does not match"), "{id}: {cause}");
+        }
+    }
+
+    /// A dv/rtlsim-result/0 report with one seedless and two numeric cases, changed by `edit`.
+    fn per_case_result(edit: fn(&mut serde_json::Value)) -> String {
+        let mut row = serde_json::json!({
+            "schema":"dv/rtlsim-result/0", "seed_policy":"per_case", "job":"rtlsim/fifo@verilator",
+            "dut":"fifo", "tool":{"simulator":"verilator"}, "versions":{}, "produced_by":"doris",
+            "tags":[], "timestamp":"2026-12-23T00:00:00Z", "outcome":"failed", "steps":[],
+            "tests":[
+                {"name":"reset", "checks":4, "seed":"none"},
+                {"name":"traffic", "checks":11, "seed":7},
+                {"name":"traffic", "checks":11, "seed":19}
+            ]
+        });
+        edit(&mut row);
+        row.to_string()
+    }
+
+    #[test]
+    fn rtlsim_results_reject_malformed_seedless_cases() {
+        type Edit = fn(&mut serde_json::Value);
+        assert!(
+            JobResult::parse(per_case_result(|_| {}).as_bytes()).is_ok(),
+            "control"
+        );
+        let rejected: &[(&str, Edit)] = &[
+            ("name", |r| r["tests"][0]["name"] = "foo-1".into()),
+            ("seed", |r| {
+                r["tests"][0]["seed"] = serde_json::json!({"none": null})
+            }),
+            ("policy", |r| {
+                r["seed_policy"] = serde_json::json!({"per_case": null})
+            }),
+            ("positional", |r| {
+                r["tests"][0] = serde_json::json!(["reset", "none", 4])
+            }),
+        ];
+        for (label, edit) in rejected {
+            assert!(
+                JobResult::parse(per_case_result(*edit).as_bytes()).is_err(),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn rtlsim_results_need_the_per_case_seed_policy() {
+        type Edit = fn(&mut serde_json::Value);
+        let accepted: &[(&str, Edit)] = &[
+            ("mixed", |_| {}),
+            (
+                "seedless",
+                |row| {
+                    row["tests"] = serde_json::json!([{"name":"reset", "checks":4, "seed":"none"}])
+                },
+            ),
+            (
+                "numeric",
+                |row| {
+                    row["tests"] =
+                        serde_json::json!([{"name":"traffic", "checks":11, "seed":2147483647}])
+                },
+            ),
+            ("minimum", |row| {
+                row["tests"][1]["seed"] = serde_json::json!(1)
+            }),
+            ("no cases", |row| row["tests"] = serde_json::json!([])),
+        ];
+        for &(label, edit) in accepted {
+            let job = JobResult::parse(per_case_result(edit).as_bytes())
+                .unwrap_or_else(|err| panic!("{label}: {err:#}"));
+            assert_eq!(job.job(), "rtlsim/fifo@verilator", "{label}");
+        }
+        let policy: &[&str] = &["seed_policy", "per_case"];
+        let obsolete: &[&str] = &["native_seed"];
+        let flag_or_policy: &[&str] = &["native_seed", "seed_policy"];
+        let schema: &[&str] = &["schema", "dv/rtlsim-result/1", "dv/sim-result/1"];
+        let any: &[&str] = &[];
+        let refused: &[(&str, Edit, &[&str])] = &[
+            (
+                "missing policy",
+                |row| {
+                    row.as_object_mut().unwrap().remove("seed_policy");
+                },
+                policy,
+            ),
+            (
+                "null policy",
+                |row| row["seed_policy"] = serde_json::Value::Null,
+                policy,
+            ),
+            (
+                "job policy",
+                |row| row["seed_policy"] = "job".into(),
+                policy,
+            ),
+            (
+                "upper policy",
+                |row| row["seed_policy"] = "PER_CASE".into(),
+                policy,
+            ),
+            (
+                "boolean policy",
+                |row| row["seed_policy"] = true.into(),
+                policy,
+            ),
+            (
+                "job flag",
+                |row| {
+                    let map = row.as_object_mut().unwrap();
+                    map.remove("seed_policy");
+                    map.insert("native_seed".into(), true.into());
+                },
+                flag_or_policy,
+            ),
+            ("hybrid", |row| row["native_seed"] = true.into(), obsolete),
+            (
+                "hybrid false",
+                |row| row["native_seed"] = false.into(),
+                obsolete,
+            ),
+            (
+                "case flag",
+                |row| row["tests"][1]["native_seed"] = true.into(),
+                obsolete,
+            ),
+            (
+                "old schema",
+                |row| row["schema"] = "dv/rtlsim-result/1".into(),
+                schema,
+            ),
+            (
+                "sim schema",
+                |row| row["schema"] = "dv/sim-result/1".into(),
+                schema,
+            ),
+            (
+                "null seed",
+                |row| row["tests"][0]["seed"] = serde_json::Value::Null,
+                any,
+            ),
+            (
+                "missing seed",
+                |row| {
+                    row["tests"][0].as_object_mut().unwrap().remove("seed");
+                },
+                any,
+            ),
+            (
+                "title none",
+                |row| row["tests"][0]["seed"] = "None".into(),
+                any,
+            ),
+            (
+                "upper none",
+                |row| row["tests"][0]["seed"] = "NONE".into(),
+                any,
+            ),
+            ("empty seed", |row| row["tests"][0]["seed"] = "".into(), any),
+            (
+                "numeric string",
+                |row| row["tests"][1]["seed"] = "7".into(),
+                any,
+            ),
+            (
+                "fraction",
+                |row| row["tests"][1]["seed"] = serde_json::json!(7.5),
+                any,
+            ),
+            (
+                "zero",
+                |row| row["tests"][1]["seed"] = serde_json::json!(0),
+                any,
+            ),
+            (
+                "negative",
+                |row| row["tests"][1]["seed"] = serde_json::json!(-7),
+                any,
+            ),
+            (
+                "above range",
+                |row| row["tests"][1]["seed"] = serde_json::json!(2147483648u64),
+                any,
+            ),
+            (
+                "boolean seed",
+                |row| row["tests"][1]["seed"] = true.into(),
+                any,
+            ),
+            (
+                "seed list",
+                |row| row["tests"][1]["seed"] = serde_json::json!([7]),
+                any,
+            ),
+            (
+                "extra case field",
+                |row| row["tests"][0]["mode"] = "seedless".into(),
+                any,
+            ),
+            (
+                "missing checks",
+                |row| {
+                    row["tests"][0].as_object_mut().unwrap().remove("checks");
+                },
+                any,
+            ),
+            (
+                "repeated seedless",
+                |row| {
+                    let case = row["tests"][0].clone();
+                    row["tests"].as_array_mut().unwrap().push(case);
+                },
+                any,
+            ),
+            (
+                "repeated seed",
+                |row| row["tests"][2]["seed"] = serde_json::json!(7),
+                any,
+            ),
+            (
+                "split group",
+                |row| row["tests"].as_array_mut().unwrap().swap(0, 1),
+                any,
+            ),
+            (
+                "mixed group",
+                |row| row["tests"][1]["seed"] = "none".into(),
+                any,
+            ),
+            (
+                "group counts",
+                |row| row["tests"][2]["checks"] = serde_json::json!(12),
+                any,
+            ),
+        ];
+        for &(label, edit, needles) in refused {
+            let Err(err) = JobResult::parse(per_case_result(edit).as_bytes()) else {
+                panic!("accepted {label}");
+            };
+            let cause = format!("{err:#}");
+            assert!(
+                needles.is_empty() || needles.iter().any(|n| cause.contains(n)),
+                "{label}: {cause}"
+            );
         }
     }
 

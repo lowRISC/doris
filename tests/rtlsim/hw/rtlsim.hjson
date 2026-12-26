@@ -1,0 +1,13 @@
+// Copyright lowRISC and contributors.
+// Licensed under the Apache License, Version 2.0, see LICENSE for details.
+// SPDX-License-Identifier: Apache-2.0
+
+{
+  schema: dv/rtlsim/0
+  tool: { simulator: "verilator" }
+  dut: { core: "demo:dv:capacity", top: "tb" }
+  timeout: "5s"
+  tests: [
+    { name: "capacity", seeds: [7, 19], checks: 11 }
+  ]
+}

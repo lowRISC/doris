@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
 
-use crate::flows::{self, JobResult, crossing, lint, testrig};
+use crate::flows::{self, JobResult, crossing, lint, rtlsim, testrig};
 use crate::gc::{self, Root};
 use crate::metrics::RunMetrics;
 use crate::metrics::report as metrics;
@@ -600,6 +600,12 @@ const FLOWS: &[Flow] = &[
         title: "TestRIG",
         latest_index: testrig::report::latest_index,
         latest_job: testrig::report::latest_job,
+    },
+    Flow {
+        dir: rtlsim::NAME,
+        title: "RTL simulation",
+        latest_index: rtlsim::report::latest_index,
+        latest_job: rtlsim::report::latest_job,
     },
     Flow {
         dir: "lint",

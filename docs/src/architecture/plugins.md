@@ -66,3 +66,24 @@ It does not make a plugin safe to run. A plugin's plans are commands doris runs,
 `build.rs` builds the plugin crates in `plugins/` for `wasm32-unknown-unknown`, with the `plugin` profile, makes each a component with `wit-component`, and embeds them. It needs the `wasm32-unknown-unknown` standard library and `lld`, which the dev shell has. A plugin crate is a library: `build.rs` asks for a `cdylib` with `cargo rustc --crate-type cdylib`, because a native `cdylib` can't be linked with the component's export names. So a plugin's unit tests run natively, with `cargo test --workspace`.
 
 [Adding tools and flows](../development/extending.md#adding-a-tool) says how to write a plugin.
+
+### Simulator run requests
+
+The simulator's `run-request` includes an optional `seed` for the native
+random generator. Rebuild any external simulator components against the
+updated WIT definition before using them with this host. The `rtlsim`
+flow sets the field for every case. TestRIG leaves it unset.
+
+## Queued licences
+
+A failed invocation reports a licence shortage if a denial remains in any
+of its logs. Plugins can declare line patterns in `licence-resumed` when a
+tool explicitly reports obtaining a queued licence on standard error.
+A later resume clears earlier denials on the command's standard error
+alone. Output, service logs and extra log files cannot establish resumption.
+A line matching both counts as a denial.
+A subsequent shortage is still reported. Successful commands are unaffected.
+
+Use an empty list unless the tool has a reliable resume message. VCS
+recognises a standalone `Resuming simulation` line. Rebuild external
+plugins against the updated WIT record before using them with this host.

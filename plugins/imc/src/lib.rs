@@ -56,6 +56,7 @@ impl tool::Guest for Imc {
             licensing: Some(Licensing {
                 queue_args: vec!["-licqueue".into()],
                 no_licence: flexnet_no_licence(),
+                licence_resumed: vec![],
                 logs: vec![],
             }),
         }
@@ -104,6 +105,9 @@ impl coverage_reporter::Guest for Imc {
     }
 
     fn report(opts: String, req: ReportRequest) -> Result<ReportPlan, String> {
+        if req.merge.is_some() {
+            return Err("IMC database merging is unavailable".into());
+        }
         let opts: Options = options(&opts)?;
         // The reports are written relative to the step's directory, where
         // IMC runs. `report` is IMC's legacy text report: `report_metrics`
