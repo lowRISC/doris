@@ -57,8 +57,11 @@ doris -C "$work" report formal
 
 Open `$work/scratch/doris/formal/fifo@sby/report.html`. Expect four
 proven assertions and four reached covers. The [formal guide](docs/src/flows/formal.md)
-shows how to disable overflow protection, inspect the counterexample and
-run the same FIFO with JasperGold.
+shows how to change the SBY cover depth, disable overflow protection,
+inspect the counterexample and run the same FIFO with JasperGold.
+For instance, set `sby: { cover_depth: 12 }` inside the design's existing
+`tools` object to search further for witnesses while keeping the proof
+base at six steps.
 
 ## Compatibility
 

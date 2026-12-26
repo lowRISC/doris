@@ -59,6 +59,23 @@ The adjacent `result.json` should show four assertions as `proven` and
 four covers as `covered`. Each trace path is relative to the job's
 `results/` directory. Use `--debug` on the run to keep all intermediate files.
 
+### Change the SBY cover search
+
+To give the solver twelve steps to reach a cover point, update the temporary
+copy of `formal.hjson`. Preserve the existing JasperGold options in `tools`.
+
+```sh
+sed 's/tools: {/tools: { sby: { cover_depth: 12 },/' tests/formal/hw/formal.hjson > "$work/hw/formal.hjson"
+doris -C "$work" check formal fifo
+doris -C "$work" run formal fifo --tool sby --debug
+grep 'depth' "$work/scratch/doris/formal/fifo@sby/script/job.sby"
+```
+
+The script should contain `prove: depth 6` and `cover: depth 12`.
+The example already reaches all four targets at the default bound. A deeper
+search allows a later witness. It does not strengthen the induction proof.
+Restore the default with `cp tests/formal/hw/formal.hjson "$work/hw/"`.
+
 ## See a counterexample
 
 In the temporary copy, allow a push even when the FIFO is full.
@@ -138,7 +155,12 @@ command reports FlexNet licence exhaustion on stdout or stderr, the usual
 
 ## What qualifies as a pass
 
-SBY runs SMTBMC with Z3 in `prove` and `cover` modes at depth six.
+SBY runs SMTBMC with Z3. The proof base case has a fixed depth of six.
+The cover search defaults to depth six. To search further for witnesses, set
+`tools: { sby: { cover_depth: 12 } }` in the formal configuration.
+Use a positive integer from 1 to 4294967295. Only the cover bound changes. Larger bounds
+can substantially increase runtime and memory use.
+
 An assertion needs a completed proof by induction. Each cover needs
 a witness within the search bound. A missing witness leaves the cover
 unchecked.

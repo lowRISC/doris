@@ -29,10 +29,41 @@ use exports::doris::plugin::formal_prover::{
 };
 use exports::doris::plugin::tool::{self, Capability, Info, Judging, VersionFrom};
 
-/// The `tools.sby` table of a flow config file. It takes nothing.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Options {}
+/// The optional cover bound in the tools.sby table.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    cover_depth: std::num::NonZeroU32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            cover_depth: std::num::NonZeroU32::new(DEPTH).unwrap(),
+        }
+    }
+}
+
+impl Options {
+    fn parse(json: &str) -> Result<Self, String> {
+        // Serde also accepts positional arrays for a struct. Tool settings
+        // must be a table so a depth can only be set by its name.
+        if !json.trim_start().starts_with('{') {
+            return Err("expected a table of SBY options".into());
+        }
+        options(json)
+    }
+
+    /// Keep the original script when both tasks use the default bound.
+    fn depth_lines(&self) -> String {
+        let cover = self.cover_depth.get();
+        if cover == DEPTH {
+            format!("depth {DEPTH}")
+        } else {
+            format!("prove: depth {DEPTH}\ncover: depth {cover}")
+        }
+    }
+}
 
 const PROGRAM: &str = "sby";
 
@@ -48,7 +79,7 @@ const PREFIX: &str = "work";
 /// Standard output of a step's command, where the live events are.
 const LOG: &str = "stdout.log";
 
-/// The bound of the base case and of cover search.
+/// The proof base case and the default cover search depth.
 const DEPTH: u32 = 6;
 
 /// What SBY exits with for a single task, by the task's status.
@@ -131,14 +162,15 @@ fn design_name(source: &str) -> Result<&str, String> {
 /// The script. `[files]` names the source as each command sees it, which is
 /// the same path relative to the script's own directory, since steps sit
 /// beside it.
-fn script(top: &str, source: &str, design: &str) -> String {
+fn script(top: &str, source: &str, design: &str, opts: &Options) -> String {
+    let depths = opts.depth_lines();
     let tasks = Task::ALL.map(Task::name).join("\n");
     let modes = Task::ALL
         .map(|t| format!("{0}: mode {0}", t.name()))
         .join("\n");
     format!(
         "[tasks]\n{tasks}\n\n\
-         [options]\n{modes}\ndepth {DEPTH}\n\n\
+         [options]\n{modes}\n{depths}\n\n\
          [engines]\nsmtbmc z3\n\n\
          [script]\nread -formal -sv {design}\nprep -top {top}\n\n\
          [files]\n{source}\n"
@@ -329,7 +361,7 @@ impl tool::Guest for Sby {
     }
 
     fn check_options(opts: String) -> Result<(), String> {
-        options::<Options>(&opts).map(|_| ())
+        Options::parse(&opts).map(|_| ())
     }
 
     fn probe(_opts: String) -> VersionFrom {
@@ -351,13 +383,13 @@ impl tool::Guest for Sby {
 
 impl formal_prover::Guest for Sby {
     fn plan(opts: String, request: FormalRequest) -> Result<FormalPlan, String> {
-        options::<Options>(&opts)?;
+        let opts = Options::parse(&opts)?;
         check_identifier("top", &request.top)?;
         let design = design_name(&request.source)?;
         let job = join(SCRIPT_DIR, FILE);
         Ok(FormalPlan {
             file: FILE.into(),
-            script: script(&request.top, &request.source, design),
+            script: script(&request.top, &request.source, design, &opts),
             steps: Task::ALL.iter().map(|&t| step(&job, t)).collect(),
         })
     }
@@ -369,7 +401,7 @@ impl formal_prover::Guest for Sby {
         code: i32,
         reports: Vec<String>,
     ) -> Result<Vec<Observation>, String> {
-        options::<Options>(&opts)?;
+        Options::parse(&opts)?;
         let task = Task::from_step(&step)?;
         check_identifier("top", &request.top)?;
         let [log, status] = reports.as_slice() else {
@@ -467,6 +499,74 @@ mod tests {
                 [ToolUse::Tool, ToolUse::Program(y), ToolUse::Program(z)]
                     if y.name == "yosys" && z.name == "z3"
             ));
+        }
+    }
+
+    #[test]
+    fn cover_depth_changes_only_the_cover_search() {
+        let baseline = Sby::plan("{}".into(), request()).unwrap().script;
+        assert!(baseline.contains("\ndepth 6\n\n[engines]"));
+        for depth in [1, 6, 7, 12, u32::MAX] {
+            let opts = format!(r#"{{"cover_depth":{depth}}}"#);
+            <Sby as tool::Guest>::check_options(opts.clone()).unwrap();
+            let plan = Sby::plan(opts, request()).unwrap();
+            let expected = if depth == 6 {
+                baseline.clone()
+            } else {
+                baseline.replace(
+                    "\ndepth 6\n",
+                    &format!("\nprove: depth 6\ncover: depth {depth}\n"),
+                )
+            };
+            assert_eq!(plan.script, expected);
+        }
+    }
+
+    #[test]
+    fn cover_depth_rejects_invalid_values() {
+        let reject = |opts: &str| {
+            assert!(
+                <Sby as tool::Guest>::check_options(opts.into()).is_err(),
+                "{opts}"
+            );
+            assert!(Sby::plan(opts.into(), request()).is_err(), "{opts}");
+            // A valid report would pass if parse skipped option validation.
+            assert!(
+                Sby::parse(
+                    opts.into(),
+                    request(),
+                    "cover".into(),
+                    0,
+                    vec![COVER.into(), "PASS 0 1".into()],
+                )
+                .is_err(),
+                "{opts}"
+            );
+        };
+        for opts in ["[]", "[7]", "null", "7"] {
+            reject(opts);
+        }
+        for value in [
+            "0",
+            "-1",
+            "null",
+            "false",
+            "1.5",
+            "6.0",
+            r#""7""#,
+            "4294967296",
+            "[]",
+            "{}",
+        ] {
+            let opts = format!(r#"{{"cover_depth":{value}}}"#);
+            reject(&opts);
+        }
+        for opts in [
+            r#"{"prove_depth":7}"#,
+            r#"{"cover_depth":7,"extra":1}"#,
+            r#"{"cover_depth":1,"cover_depth":7}"#,
+        ] {
+            reject(opts);
         }
     }
 
