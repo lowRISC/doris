@@ -24,9 +24,10 @@ The interface is `wit/plugin.wit`, in the [WIT](https://component-model.bytecode
 | `coverage-reporter` | The `CoverageReporter` capability                                                                                                        |
 | `reference-model`   | The `ReferenceModel` capability                                                                                                          |
 | `sources`           | The `Sources` capability: a source manager, such as FuseSoC                                                                              |
+| `formal-prover`     | The `FormalProver` capability. Plan the script and parallel commands, then parse each command’s reports into property observations.      |
 | `crossing-checker`  | A crossing checker: the `CdcChecker` or `RdcChecker` capability, by the kind its `kind` function says it checks                          |
 
-- **A plugin has the capabilities whose interfaces it exports.** doris looks at what the component exports when it loads it. A plugin is built for one of the worlds `linter-plugin`, `simulator-plugin`, `coverage-reporter-plugin`, `reference-model-plugin`, `sources-plugin` and `crossing-checker-plugin`, or a world that includes two, as Verilator's includes `linter-plugin` and `simulator-plugin`.
+- **A plugin has the capabilities whose interfaces it exports.** doris looks at what the component exports when it loads it. A plugin is built for one of the worlds `linter-plugin`, `simulator-plugin`, `coverage-reporter-plugin`, `reference-model-plugin`, `sources-plugin`, `formal-prover-plugin` and `crossing-checker-plugin`, or a world that includes two, as Verilator's includes `linter-plugin` and `simulator-plugin`.
 - **Every function is given the tool's options**: its `tools.<name>` table of the flow config, as JSON, or `{}` if there is none. The plugin reads them into its own type, which denies unknown fields, so `check-options` finds a mistake when the config loads and doris has no type for any tool's options.
 - **Paths cross the interface as text.** In a path that is not UTF-8, the bytes that are not are replaced with U+FFFD.
 

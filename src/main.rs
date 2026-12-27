@@ -42,7 +42,7 @@ use crate::cores::{Core, Cores, Resolved};
 use crate::exec::CacheStatus;
 use crate::flows::crossing;
 use crate::flows::testrig::{self, Mode};
-use crate::flows::{Job, lint};
+use crate::flows::{Job, formal, lint};
 use crate::repo::{Design, Diagnostics, Repo};
 use crate::step::{Action, Outcome, Step};
 use crate::tools::Crossing;
@@ -164,11 +164,18 @@ enum Flow {
     Lint,
     Cdc,
     Rdc,
+    Formal,
 }
 
 impl Flow {
     /// Every flow, in the order `doris flows` lists them.
-    const ALL: [Flow; 4] = [Flow::Testrig, Flow::Lint, Flow::Cdc, Flow::Rdc];
+    const ALL: [Flow; 5] = [
+        Flow::Testrig,
+        Flow::Lint,
+        Flow::Cdc,
+        Flow::Rdc,
+        Flow::Formal,
+    ];
 
     /// The name the command line uses.
     fn name(self) -> &'static str {
@@ -177,6 +184,7 @@ impl Flow {
             Flow::Lint => "lint",
             Flow::Cdc => "cdc",
             Flow::Rdc => "rdc",
+            Flow::Formal => formal::NAME,
         }
     }
 
@@ -185,7 +193,7 @@ impl Flow {
         match self {
             Flow::Cdc => Some(Crossing::Cdc),
             Flow::Rdc => Some(Crossing::Rdc),
-            Flow::Testrig | Flow::Lint => None,
+            Flow::Testrig | Flow::Lint | Flow::Formal => None,
         }
     }
 
@@ -644,11 +652,12 @@ fn command(ui: &Ui, repo: &Repo, cmd: Cmd, settings: &settings::Settings) -> Res
 
 /// Each flow, and the config file a design has for it, if any. New flows
 /// are added here, and `doris flows` gains a column and a tree branch.
-fn design_flows(d: &Design) -> [(Flow, Option<&PathBuf>); 4] {
+fn design_flows(d: &Design) -> [(Flow, Option<&PathBuf>); 5] {
     Flow::ALL.map(|flow| {
         let file = match flow {
             Flow::Testrig => d.testrig.as_ref().map(|f| &f.file),
             Flow::Lint => d.lint.as_ref().map(|f| &f.file),
+            Flow::Formal => d.formal.as_ref().map(|f| &f.file),
             Flow::Cdc | Flow::Rdc => flow
                 .crossing()
                 .and_then(|k| crossing::config_of(d, k))
@@ -754,6 +763,7 @@ fn design_tags(d: &Design) -> Vec<String> {
         let own = match flow {
             Flow::Testrig => d.testrig.as_ref().map(|c| &c.config.tags),
             Flow::Lint => d.lint.as_ref().map(|c| &c.config.tags),
+            Flow::Formal => d.formal.as_ref().map(|c| &c.config.tags),
             Flow::Cdc | Flow::Rdc => flow
                 .crossing()
                 .and_then(|k| crossing::config_of(d, k))
@@ -1001,6 +1011,7 @@ fn write_reports(ui: &Ui, repo: &Repo, flow: Flow, designs: &[String]) -> Result
     let written = match flow {
         Flow::Testrig => testrig::report::write(&dir, designs)?,
         Flow::Lint => lint::report::write(&dir, designs)?,
+        Flow::Formal => formal::report::write(&dir, designs)?,
         Flow::Cdc => crossing::report::write(Crossing::Cdc, &dir, designs)?,
         Flow::Rdc => crossing::report::write(Crossing::Rdc, &dir, designs)?,
     };
@@ -1327,6 +1338,7 @@ fn configures(design: &Design, flow: Flow) -> bool {
         Flow::Lint => design.lint.is_some(),
         Flow::Cdc => design.cdc.is_some(),
         Flow::Rdc => design.rdc.is_some(),
+        Flow::Formal => design.formal.is_some(),
     }
 }
 
@@ -1609,6 +1621,13 @@ fn choose_jobs(ui: &Ui, repo: &Repo, sel: &Selection) -> Result<Chosen> {
                     }
                 }
             }
+            Flow::Formal => {
+                for d in designs {
+                    for job in formal::plan(repo, d)? {
+                        planned.push(Box::new(job));
+                    }
+                }
+            }
             Flow::Cdc | Flow::Rdc => {
                 let kind = flow.crossing().expect("CDC and RDC are crossing checks");
                 let contexts = Contexts::new(repo)?;
@@ -1643,6 +1662,7 @@ fn choose_jobs(ui: &Ui, repo: &Repo, sel: &Selection) -> Result<Chosen> {
             Flow::Lint => lint::ROLES,
             Flow::Cdc => Crossing::Cdc.roles(),
             Flow::Rdc => Crossing::Rdc.roles(),
+            Flow::Formal => formal::ROLES,
         };
         roles.extend(of_flow.iter().map(|r| r.name));
     }
@@ -2391,6 +2411,11 @@ fn resources(
                     .as_ref()
                     .filter(|f| rel(&f.file) == file)
                     .map(|f| &f.config.resources),
+                Flow::Formal => d
+                    .formal
+                    .as_ref()
+                    .filter(|f| rel(&f.file) == file)
+                    .map(|f| &f.config.resources),
                 Flow::Cdc | Flow::Rdc => args
                     .flow
                     .crossing()
@@ -2821,6 +2846,7 @@ mod tests {
             }),
             cdc: None,
             rdc: None,
+            formal: None,
         }
     }
 
@@ -2834,17 +2860,17 @@ mod tests {
         assert_eq!(
             flows_table(&ui, &designs, false),
             [
-                "DESIGN  TESTRIG  LINT  CDC  RDC",
-                "aes     -        yes   -    -",
-                "kmac    -        -     -    -"
+                "DESIGN  TESTRIG  LINT  CDC  RDC  FORMAL",
+                "aes     -        yes   -    -    -",
+                "kmac    -        -     -    -    -"
             ]
         );
         assert_eq!(
             flows_table(&ui, &designs, true),
             [
-                "DESIGN  DESIGN FILE              TESTRIG  LINT             CDC  RDC",
-                "aes     hw/ip/aes/design.hjson   -        lint/lint.hjson  -    -",
-                "kmac    hw/ip/kmac/design.hjson  -        -                -    -",
+                "DESIGN  DESIGN FILE              TESTRIG  LINT             CDC  RDC  FORMAL",
+                "aes     hw/ip/aes/design.hjson   -        lint/lint.hjson  -    -    -",
+                "kmac    hw/ip/kmac/design.hjson  -        -                -    -    -",
             ]
         );
         // With no cores, every design is a root.

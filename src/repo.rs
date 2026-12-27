@@ -13,10 +13,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use crate::config::{
     self, DESIGN_SCHEMA, DesignFile, PROJECT_SCHEMA, ProjectFile, RoleTools, ScopeKey,
 };
-use crate::flows;
 use crate::flows::crossing::{self, CrossingConfig};
 use crate::flows::lint::{self, LintConfig};
 use crate::flows::testrig::{self, TestrigConfig};
+use crate::flows::{self, formal};
 use crate::tools::Crossing;
 
 /// The project file's stem. The name is deliberately not doris-specific; a
@@ -58,6 +58,7 @@ pub struct Design {
     pub lint: Option<FlowConfig<LintConfig>>,
     pub cdc: Option<FlowConfig<CrossingConfig>>,
     pub rdc: Option<FlowConfig<CrossingConfig>>,
+    pub formal: Option<FlowConfig<formal::Config>>,
 }
 
 /// Where a design sits among the project's tops.
@@ -175,9 +176,10 @@ impl Repo {
                 lint::NAME => lint::ROLES,
                 "cdc" => Crossing::Cdc.roles(),
                 "rdc" => Crossing::Rdc.roles(),
+                formal::NAME => formal::ROLES,
                 _ => {
                     diag.errors.push(anyhow!(
-                        "{}: tool.{flow}: no flow is named `{flow}`; the flows are: {}, {}, cdc, rdc",
+                        "{}: tool.{flow}: no flow is named `{flow}`; the flows are: {}, {}, cdc, rdc, formal",
                         file.display(),
                         testrig::NAME,
                         lint::NAME
@@ -514,6 +516,29 @@ impl Loader<'_> {
                     config: cfg,
                 });
             }
+            Some(formal::SCHEMA) => {
+                let mut cfg: formal::Config = config::load(file, formal::SCHEMA)?;
+                cfg.validate(self.tool_defaults.get(formal::NAME))
+                    .with_context(|| file.display().to_string())?;
+                cfg.source = config::resolve_path(file.parent().unwrap_or(self.root), &cfg.source);
+                let design_file = owning_design(self.root, file)?;
+                let Some(design) = self.design(&design_file) else {
+                    return Ok(());
+                };
+                if let Some(prev) = &design.formal {
+                    bail!(
+                        "design `{}` has two formal configs: {} and {}",
+                        design.name,
+                        prev.file.display(),
+                        file.display()
+                    );
+                }
+                formal::check_top(design)?;
+                design.formal = Some(FlowConfig {
+                    file: file.to_owned(),
+                    config: cfg,
+                });
+            }
             Some(lint::SCHEMA) => {
                 let cfg: LintConfig = config::load(file, lint::SCHEMA)?;
                 cfg.validate(self.tool_defaults.get(lint::NAME))
@@ -591,12 +616,13 @@ impl Loader<'_> {
                 });
             }
             Some(other) => bail!(
-                "{}: unknown schema `{other}`; known: {DESIGN_SCHEMA}, {}, {}, {}, {}",
+                "{}: unknown schema `{other}`; known: {DESIGN_SCHEMA}, {}, {}, {}, {}, {}",
                 file.display(),
                 testrig::SCHEMA,
                 lint::SCHEMA,
                 crossing::CDC_SCHEMA,
-                crossing::RDC_SCHEMA
+                crossing::RDC_SCHEMA,
+                formal::SCHEMA
             ),
             None => bail!(
                 "{}: matched a config pattern but has no `schema` key",
@@ -635,6 +661,7 @@ impl Loader<'_> {
                         lint: None,
                         cdc: None,
                         rdc: None,
+                        formal: None,
                     })
                 }
                 Err(e) => {

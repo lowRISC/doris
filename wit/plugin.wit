@@ -7,7 +7,7 @@
 /// A plugin is a WebAssembly component that knows one tool: how to invoke
 /// it, and how to read what it wrote. It exports `tool`, and one interface
 /// for each capability it provides: `linter`, `simulator`,
-/// `coverage-reporter`, `reference-model`, `sources` and
+/// `coverage-reporter`, `reference-model`, `sources`, `formal-prover` and
 /// `crossing-checker`. doris finds which by what the component exports.
 ///
 /// A plugin never starts a process and never sees the machine. Planning a
@@ -231,6 +231,7 @@ interface tool {
         sources,
         cdc-checker,
         rdc-checker,
+        formal-prover,
     }
 
     /// How a licensed tool says it could not get a licence, so doris can
@@ -728,6 +729,53 @@ world crossing-checker-plugin {
     export crossing-checker;
 }
 
+/// Plan parallel commands against one staged design. Each command runs in
+/// its own step directory beside script/. Only declared reports are read.
+interface formal-prover {
+    use types.{invocation, exit-codes};
+
+    record formal-request {
+        source: string,
+        top: string,
+        clock: string,
+        assertions: list<string>,
+        covers: list<string>,
+    }
+
+    record prover-step {
+        name: string,
+        command: invocation,
+        complete-on: exit-codes,
+        /// Directory retained until results can collect the witnesses.
+        trace-dir: string,
+        reports: list<string>,
+    }
+
+    record formal-plan {
+        file: string,
+        script: string,
+        steps: list<prover-step>,
+    }
+
+    enum property-status { proven, failed, covered, unreachable, undetermined }
+    record observation {
+        name: string,
+        status: property-status,
+        /// Relative to the command directory.
+        trace: option<string>,
+    }
+
+    plan: func(options: string, request: formal-request) -> result<formal-plan, string>;
+    /// Reports are supplied in the order declared by the step.
+    parse: func(options: string, request: formal-request, step: string, code: s32, reports: list<string>) -> result<list<observation>, string>;
+}
+
+world formal-prover-plugin {
+    import host;
+    export tool;
+    export formal-prover;
+}
+
 /// What doris loads: a plugin exports `tool` and any of the capabilities.
 world doris {
     import host;
@@ -738,6 +786,7 @@ world doris {
     export reference-model;
     export sources;
     export crossing-checker;
+    export formal-prover;
 }
 
 /// What the SDK binds: the types and what the host provides.

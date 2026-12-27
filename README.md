@@ -30,26 +30,52 @@ doris is not a UVM simulation regression runner: it drives simulators for TestRI
 
 ## Supported flows
 
-| Flow    | What it checks                                                      | Tools                                                                       |
-| ------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| TestRIG | A RISC-V core against a reference model, instruction by instruction | Xcelium or Verilator; the Sail model; IMC or doris's own coverage reporting |
-| Lint    | A design's RTL, as its FuseSoC core's `lint` target describes it    | Verilator, Verible, slang and AscentLint                                    |
+| Flow                                              | What it checks                                                      | Tools                                                                       |
+| ------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| TestRIG                                           | A RISC-V core against a reference model, instruction by instruction | Xcelium or Verilator; the Sail model; IMC or doris's own coverage reporting |
+| Lint                                              | A design's RTL, as its FuseSoC core's `lint` target describes it    | Verilator, Verible, slang and AscentLint                                    |
+| [Formal](docs/src/flows/formal.md) (experimental) | Named assertions and cover points in a single SystemVerilog file    | SBY with Yosys and Z3, or JasperGold                                        |
 
-FuseSoC resolves every design's sources in both flows. Synthesis, CDC, RDC and formal flows are planned; the roadmap in the documentation lists them with everything else that is designed but not built.
+TestRIG and lint resolve sources with FuseSoC. Formal stages the source file directly.
+
+## Try a formal proof
+
+Can a push overwrite an unread word when a FIFO is full? The example
+in `tests/formal` checks a two-entry FIFO for overflow, underflow,
+occupancy and data ordering. From a Doris source checkout with the built
+`doris`, `sby`, `yosys`, `yosys-smtbmc` and `z3` on your path, try it
+in a fresh directory.
+
+```sh
+work=$(mktemp -d)
+cp -R tests/formal/hw tests/formal/project.hjson "$work/"
+doris -C "$work" check formal fifo
+doris -C "$work" plan formal fifo    # Preview the run
+doris -C "$work" run formal fifo
+doris -C "$work" report formal
+```
+
+Open `$work/scratch/doris/formal/fifo@sby/report.html`. Expect four
+proven assertions and four reached covers. The [formal guide](docs/src/flows/formal.md)
+shows how to change the SBY cover depth, disable overflow protection,
+inspect the counterexample and run the same FIFO with JasperGold.
+For instance, set `sby: { cover_depth: 12 }` inside the design's existing
+`tools` object to search further for witnesses while keeping the proof
+base at six steps.
 
 ## Compatibility
 
 - **Linux, macOS and Windows.** Enforcing what a step holds, with cgroups, is Linux only, as are some of the EDA tools doris drives. See [Where doris runs](https://lowrisc.github.io/doris/reference/cli.html#where-doris-runs). doris needs `git` on `PATH`, and expects the project to be a git checkout.
 - **Bring your own tools.** doris never installs or downloads a tool. Run it inside the project's own environment, where FuseSoC, the simulators and the linters are already on `PATH`; `doris check` lists anything missing. Tool versions are part of each step's cache key, so changing a tool reruns the steps that use it.
 - **Pre-release.** doris is at version 0.1.0 and has not had its first release. Commands, options and file formats may still change.
-- **Versioned formats.** Every config file names its format and version in a `schema` key (`dv/project/1`, `dv/design/1`, `dv/testrig/1`, `dv/lint/1`), as does every result file (`dv/testrig-result/1`, `dv/lint-result/1`). The tool plugin interface is the WIT package `doris:plugin@0.1.0`.
+- **Versioned formats.** Every config file names its format and version in a `schema` key (`dv/project/1`, `dv/design/1`, `dv/testrig/1`, `dv/lint/1`, `dv/formal/0`), as does every result file (`dv/testrig-result/1`, `dv/lint-result/1`, `dv/formal-result/0`). The tool plugin interface is the WIT package `doris:plugin@0.1.0`.
 - **The cache outlives a doris upgrade.** A cache key holds each plugin's hash and a key protocol that doris bumps by hand when it changes how it makes a key or reaches a verdict, not the doris version. A newer doris that changes neither reuses what an older one stored. One that does never hits the old entries, which `doris gc` collects like any other.
 
 ## Running
 
 doris is a Rust tool. Install a release with `cargo install --locked doris`. From a checkout, in the dev shell (`nix develop`, or direnv), build it with `cargo build`, or `nix build` for a release binary.
 
-The flows so far are TestRIG and lint. From a repo with a `project.hjson` whose `schema` is `dv/project/1`, listing glob patterns for `design.hjson` files and flow config files such as `testrig.hjson` and `lint.hjson` under `configs`, inside the project's own dev shell so the tools are on `PATH`:
+From a repo with a `project.hjson` whose `schema` is `dv/project/1`, listing glob patterns for `design.hjson` files and flow config files such as `testrig.hjson` and `lint.hjson` under `configs`, inside the project's own dev shell so the tools are on `PATH`:
 
 ```sh
 doris validate                      # check every config file loads and matches its schema

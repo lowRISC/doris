@@ -49,6 +49,7 @@
               ./Cargo.lock
               ./build.rs
               ./src
+              ./tests
               ./assets
               ./wit
               ./sdk

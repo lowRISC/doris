@@ -35,6 +35,8 @@ const PLUGINS: &[(&str, &str)] = &[
     ("doris", "plugin-doris-cov"),
     ("sail", "plugin-sail"),
     ("fusesoc", "plugin-fusesoc"),
+    ("sby", "plugin-sby"),
+    ("jaspergold", "plugin-jaspergold"),
 ];
 
 const TARGET: &str = "wasm32-unknown-unknown";

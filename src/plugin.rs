@@ -38,7 +38,8 @@ wasmtime::component::bindgen!({
 
 pub use doris::plugin::types;
 pub use exports::doris::plugin::{
-    coverage_reporter, crossing_checker, linter, reference_model, simulator, sources, tool,
+    coverage_reporter, crossing_checker, formal_prover, linter, reference_model, simulator,
+    sources, tool,
 };
 
 mod embedded {
@@ -188,6 +189,7 @@ pub struct Plugin {
     coverage_reporter: Option<coverage_reporter::GuestIndices>,
     reference_model: Option<reference_model::GuestIndices>,
     sources: Option<sources::GuestIndices>,
+    formal_prover: Option<formal_prover::GuestIndices>,
     crossing_checker: Option<crossing_checker::GuestIndices>,
     /// What its crossing checker checks, if it has one.
     crossing: Option<crossing_checker::CrossingKind>,
@@ -276,6 +278,16 @@ impl Call<'_> {
         Ok((guest, &mut self.store))
     }
 
+    pub fn formal_prover(&mut self) -> wasmtime::Result<(formal_prover::Guest, &mut Store<State>)> {
+        let guest = self
+            .plugin
+            .formal_prover
+            .as_ref()
+            .ok_or_else(|| lacks(self.plugin, "formal prover"))?
+            .load(&mut self.store, &self.instance)?;
+        Ok((guest, &mut self.store))
+    }
+
     pub fn crossing_checker(
         &mut self,
     ) -> wasmtime::Result<(crossing_checker::Guest, &mut Store<State>)> {
@@ -299,6 +311,7 @@ impl Plugin {
                 Capability::CoverageReporter,
                 self.coverage_reporter.is_some(),
             ),
+            (Capability::FormalProver, self.formal_prover.is_some()),
             (Capability::Linter, self.linter.is_some()),
             (Capability::Sources, self.sources.is_some()),
             (
@@ -365,6 +378,7 @@ impl Plugin {
             coverage_reporter: coverage_reporter::GuestIndices::new(&pre).ok(),
             reference_model: reference_model::GuestIndices::new(&pre).ok(),
             sources: sources::GuestIndices::new(&pre).ok(),
+            formal_prover: formal_prover::GuestIndices::new(&pre).ok(),
             crossing_checker: crossing_checker::GuestIndices::new(&pre).ok(),
             crossing: None,
             tool,
@@ -626,7 +640,9 @@ mod tests {
                 "imc",
                 "doris",
                 "sail",
-                "fusesoc"
+                "fusesoc",
+                "sby",
+                "jaspergold"
             ]
         );
         let verilator = registry.get("verilator").unwrap();
