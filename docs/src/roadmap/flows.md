@@ -50,4 +50,4 @@ Built with Meridian CDC and Meridian RDC, each its own capability on one plugin 
 
 The first [property verification flow](../flows/formal.md) runs a single
 SystemVerilog source with SBY or JasperGold. Future work includes multi-file
-designs, prover plugins, connectivity checks from CSV and expected failures.
+designs, connectivity checks from CSV and expected failures.

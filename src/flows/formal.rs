@@ -117,10 +117,33 @@ pub fn plan(repo: &Repo, d: &Design) -> Result<Vec<Job>> {
     let f = d.formal.as_ref().context("missing formal config")?;
     let cfg = &f.config;
     let bindings = flows::bound(NAME, ROLES, &cfg.tool, repo.tool_defaults.get(NAME))?;
-    flows::all_bindings(&bindings)
+    let mut jobs = flows::all_bindings(&bindings)
         .iter()
         .map(|b| job(repo, d, cfg, b))
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+
+    // A step can belong to just one prover. Check a shared key against all
+    // the plans, but a key for a configured prover against its own plan.
+    let mut known = Vec::new();
+    for key in cfg.resources.keys() {
+        let (step, tool) = flows::split_tool(key);
+        let has_step = |job: &Job| job.steps.iter().any(|s| s.name == step);
+        if let Some(job) = jobs.iter().find(|j| Some(j.prover.as_str()) == tool) {
+            ensure!(
+                has_step(job),
+                "resources.{key}: no step named `{step}` for `{}`",
+                job.prover
+            );
+        }
+        if jobs.iter().any(has_step) {
+            known.push(step);
+        }
+    }
+    let tools = tools::names()?;
+    for job in &mut jobs {
+        flows::apply_resources(&mut job.steps, &cfg.resources, &known, &tools)?;
+    }
+    Ok(jobs)
 }
 
 fn job(repo: &Repo, d: &Design, cfg: &Config, b: &Bindings) -> Result<Job> {
@@ -158,7 +181,7 @@ fn job(repo: &Repo, d: &Design, cfg: &Config, b: &Bindings) -> Result<Job> {
         covers: cfg.covers.clone(),
     };
     let plan = provider.plan(&request)?;
-    let mut steps = prover::steps(
+    let steps = prover::steps(
         provider,
         request,
         plan,
@@ -167,7 +190,6 @@ fn job(repo: &Repo, d: &Design, cfg: &Config, b: &Bindings) -> Result<Job> {
         cfg.timeout.unwrap_or(Duration::from_secs(180)),
         properties.clone(),
     )?;
-    flows::apply_resources(&mut steps, &cfg.resources, &[], &tools::names()?)?;
     Ok(Job {
         id,
         design,
@@ -263,5 +285,69 @@ impl flows::Job for Job {
         let file = self.work.join("result.json");
         crate::tree::write_atomic(&file, serde_json::to_string_pretty(&result)? + "\n")?;
         Ok((worst, file))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Names;
+    use crate::step::{MEMORY, THREADS};
+
+    #[test]
+    fn resources_follow_each_provers_steps() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/formal");
+        let (repo, diag) = Repo::discover(&root, None).unwrap();
+        assert!(diag.errors.is_empty(), "{:?}", diag.errors);
+        let mut repo = repo.unwrap();
+        let mut plan_with = |resources: &str| {
+            let cfg = &mut repo.designs[0].formal.as_mut().unwrap().config;
+            cfg.tool.insert(
+                "prover".into(),
+                Names::Many(vec!["sby".into(), "jaspergold".into()]),
+            );
+            cfg.resources = serde_json::from_str(resources).unwrap();
+            plan(&repo, &repo.designs[0])
+        };
+
+        let jobs = plan_with(
+            r#"{
+                "cover": {"memory": "1G"},
+                "cover@sby": {"threads": 2},
+                "prove": {"threads": 3},
+                "prove@jaspergold": {"threads": 4}
+            }"#,
+        )
+        .unwrap();
+        let steps = |prover: &str| &jobs.iter().find(|j| j.prover == prover).unwrap().steps;
+        let sby = steps("sby");
+        let jasper = steps("jaspergold");
+        let cover = sby
+            .iter()
+            .find(|s| s.name == "cover")
+            .unwrap()
+            .resources(16);
+        assert_eq!((cover[MEMORY], cover[THREADS]), (1 << 30, 2));
+        assert!(!jasper.iter().any(|s| s.name == "cover"));
+        for (steps, threads) in [(sby, 3), (jasper, 4)] {
+            let prove = steps
+                .iter()
+                .find(|s| s.name == "prove")
+                .unwrap()
+                .resources(16);
+            assert_eq!(prove[THREADS], threads);
+            assert!(!prove.contains_key(MEMORY));
+        }
+
+        for (key, expected) in [
+            ("cvoer@sby", "cvoer"),
+            ("cover@sbby", "sbby"),
+            ("cover@jaspergold", "cover"),
+        ] {
+            let err = plan_with(&format!(r#"{{"{key}": {{"threads": 2}}}}"#))
+                .err()
+                .unwrap();
+            assert!(err.to_string().contains(expected), "{err}");
+        }
     }
 }

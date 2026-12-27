@@ -121,6 +121,14 @@ The config also accepts `tags` and `resources`. Set a default prover in
 `tool.formal` in the project or select both with
 `tool: { prover: ["sby", "jaspergold"] }` in the formal config.
 
+A resource setting applies to the jobs that have that step. For example,
+when both provers are configured, the following entry reserves two threads
+for SBY's cover search. JasperGold has no separate cover step.
+
+```hjson
+resources: { "cover@sby": { threads: 2 } }
+```
+
 ## Select SBY or JasperGold
 
 The example defaults to SBY. To make both tools available, copy the
